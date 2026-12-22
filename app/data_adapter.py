@@ -7,28 +7,87 @@ import streamlit as st
 
 APP_DIR = Path(__file__).resolve().parent
 ROOT_DIR = APP_DIR.parent
-DATA_PATH = APP_DIR / "data" / "processed_market_data.csv"
-PROCESSED_CSV = ROOT_DIR / "data" / "processed" / "processed_market_data.csv"
+PROCESSED_DIR = ROOT_DIR / "data" / "processed"
+FALLBACK_CSV = PROCESSED_DIR / "processed_market_data.csv"
 
-REQUIRED_COLUMNS = ["date", "symbol", "open", "high", "low", "close", "volume"]
+
+REQUIRED_CORE_COLUMNS = ["date", "symbol", "open", "high", "low", "close", "volume"]
 PRICE_COLUMNS = ["open", "high", "low", "close"]
-DEFAULT_SYMBOLS = ["AAPL", "MSFT", "NVDA", "SPY"]
+DEFAULT_SYMBOLS = ["AAPL", "NVDA", "SPY"]
+
+
+def validate_and_normalize_ohlcv(df: pd.DataFrame) -> pd.DataFrame:
+    
+    missing = [col for col in REQUIRED_CORE_COLUMNS if col not in df.columns]
+    if missing:
+        raise ValueError(f"No invalid columns found: {', '.join(missing)}")
+
+    out = df.copy()
+    out["date"] = pd.to_datetime(out["date"], errors="coerce")
+    out["symbol"] = out["symbol"].astype(str).str.strip().str.upper()
+
+    for col in PRICE_COLUMNS:
+        out[col] = pd.to_numeric(out[col], errors="coerce")
+    out["volume"] = pd.to_numeric(out["volume"], errors="coerce")
+
+    
+    out = out.dropna(subset=REQUIRED_CORE_COLUMNS)
+    out = out[
+        (out["open"] > 0)
+        & (out["high"] > 0)
+        & (out["low"] > 0)
+        & (out["close"] > 0)
+        & (out["volume"] >= 0)
+    ]
+
+    
+    max_body = out[["open", "close", "low"]].max(axis=1)
+    min_body = out[["open", "close", "high"]].min(axis=1)
+    out = out[(out["high"] >= max_body) & (out["low"] <= min_body)]
+
+    out["volume"] = out["volume"].astype(np.int64)
+    out = out.sort_values(["symbol", "date"]).drop_duplicates(
+        subset=["date", "symbol"], keep="last"
+    )
+
+    if out.empty:
+        raise ValueError("After validation, the DataFrame is empty. No valid OHLCV data found.")
+    return out.reset_index(drop=True)
+
+
+def add_analytics_columns(df: pd.DataFrame) -> pd.DataFrame:
+   
+    parts: list[pd.DataFrame] = []
+    for _, grp in df.groupby("symbol", sort=True):
+        g = grp.sort_values("date").copy()
+        if "daily_return" not in g.columns:
+            g["daily_return"] = g["close"].pct_change()
+        if "cumulative_return" not in g.columns:
+            first_close = float(g["close"].iloc[0])
+            g["cumulative_return"] = (g["close"] / first_close) - 1.0
+        if "ma_20" not in g.columns:
+            g["ma_20"] = g["close"].rolling(window=20, min_periods=20).mean()
+        if "volatility_20" not in g.columns:
+            g["volatility_20"] = g["daily_return"].rolling(window=20, min_periods=20).std(ddof=1)
+        parts.append(g)
+
+    result = pd.concat(parts, ignore_index=True)
+    return result.sort_values(["symbol", "date"]).reset_index(drop=True)
 
 
 def generate_sample_data(symbols: list[str] | None = None, periods: int = 260) -> pd.DataFrame:
-    
+   
     target_symbols = symbols or DEFAULT_SYMBOLS
     rng = np.random.default_rng(42)
     dates = pd.bdate_range(end=pd.Timestamp("2024-12-31"), periods=periods)
 
-    starting_prices = {"AAPL": 190.0, "MSFT": 380.0, "NVDA": 125.0, "SPY": 480.0}
-    base_volumes = {"AAPL": 52_000_000, "MSFT": 22_000_000, "NVDA": 240_000_000, "SPY": 65_000_000}
+    starting_prices = {"AAPL": 190.0, "NVDA": 125.0, "SPY": 480.0}
+    base_volumes = {"AAPL": 52_000_000, "NVDA": 240_000_000, "SPY": 65_000_000}
 
     frames: list[pd.DataFrame] = []
     for sym in target_symbols:
         start = starting_prices.get(sym, 150.0)
         rets = rng.normal(loc=0.0011, scale=0.015, size=periods)
-        
         spike_idx = [48, 82, 145, 210, 244]
         rets[[i for i in spike_idx if i < periods]] = [-0.052, 0.056, -0.061, 0.049, -0.055]
 
@@ -55,34 +114,36 @@ def generate_sample_data(symbols: list[str] | None = None, periods: int = 260) -
                 }
             )
         )
-    return pd.concat(frames, ignore_index=True)
+
+    raw = pd.concat(frames, ignore_index=True)
+    return add_analytics_columns(validate_and_normalize_ohlcv(raw))
 
 
 @st.cache_data(show_spinner=False)
 def load_market_data() -> tuple[pd.DataFrame, str, bool]:
     
-    candidate = (
-        PROCESSED_CSV
-        if PROCESSED_CSV.exists() and PROCESSED_CSV.stat().st_size > 0
-        else (DATA_PATH if DATA_PATH.exists() and DATA_PATH.stat().st_size > 0 else None)
-    )
-    if candidate is not None:
+    candidates: list[Path] = []
+    if PROCESSED_DIR.exists():
+        candidates = sorted(
+            [p for p in PROCESSED_DIR.glob("*.csv") if p.stat().st_size > 0],
+            key=lambda p: p.stat().st_mtime,
+            reverse=True,
+        )
+    if not candidates and FALLBACK_CSV.exists() and FALLBACK_CSV.stat().st_size > 0:
+        candidates = [FALLBACK_CSV]
+
+    for csv_path in candidates:
         try:
-            df = pd.read_csv(candidate)
-            missing = [c for c in REQUIRED_COLUMNS if c not in df.columns]
-            if not missing and not df.empty:
-                df["date"] = pd.to_datetime(df["date"], errors="coerce")
-                df["symbol"] = df["symbol"].astype(str).str.upper()
-                for col in PRICE_COLUMNS:
-                    df[col] = pd.to_numeric(df[col], errors="coerce")
-                df["volume"] = pd.to_numeric(df["volume"], errors="coerce").fillna(0).astype(np.int64)
-                df = df.dropna(subset=["date", "symbol", "close"])
-                df = df.sort_values(["symbol", "date"]).drop_duplicates(subset=["symbol", "date"])
-                return df, f"CSV ({candidate.name})", False
+            df = pd.read_csv(csv_path, encoding="utf-8")
+            df = validate_and_normalize_ohlcv(df)
+            df = add_analytics_columns(df)
+            return df, f"CSV ({csv_path.name})", False
         except Exception:
-            pass
+            continue
 
     return generate_sample_data(DEFAULT_SYMBOLS), "Sample Data", True
+
+
 
 
 def compute_asset_summary(df: pd.DataFrame, is_sample: bool) -> pd.DataFrame:
@@ -95,14 +156,16 @@ def compute_asset_summary(df: pd.DataFrame, is_sample: bool) -> pd.DataFrame:
         last_close = float(grp["close"].iloc[-1])
         prev_close = float(grp["close"].iloc[-2])
         first_close = float(grp["close"].iloc[0])
+        daily_ret = (last_close - prev_close) / prev_close if prev_close else 0.0
+        cum_ret = (last_close - first_close) / first_close if first_close else 0.0
         rows.append(
             {
                 "Asset": sym,
                 "Latest Close": round(last_close, 2),
-                "Daily Return": (last_close - prev_close) / prev_close if prev_close else 0.0,
-                "Cumulative Return": (last_close - first_close) / first_close if first_close else 0.0,
+                "Daily Return": daily_ret,          # доля (0.025 = 2.5%)
+                "Cumulative Return": cum_ret,       # доля
                 "Volume": int(grp["volume"].iloc[-1]),
-                "Sample Data": tag,
+                "Source": tag,
                 "Last Date": grp["date"].iloc[-1].strftime("%b %d, %Y"),
                 "Delta Abs": last_close - prev_close,
             }
@@ -121,12 +184,9 @@ def compute_risk_metrics(df: pd.DataFrame, rf_annual: float = 0.043) -> pd.DataF
         vol_ann = float(rets.std(ddof=1) * np.sqrt(252))
         mean_ann = float(rets.mean() * 252)
         sharpe = (mean_ann - rf_annual) / vol_ann if vol_ann > 0 else 0.0
-
         running_max = grp["close"].cummax()
-        drawdown = (grp["close"] / running_max) - 1.0
-        max_dd = float(drawdown.min())
+        max_dd = float(((grp["close"] / running_max) - 1.0).min())
         var_95 = float(np.percentile(rets, 5))
-
         rows.append(
             {
                 "Asset": sym,
@@ -141,8 +201,7 @@ def compute_risk_metrics(df: pd.DataFrame, rf_annual: float = 0.043) -> pd.DataF
 
 def compute_correlation_matrix(df: pd.DataFrame) -> pd.DataFrame:
     piv = df.pivot(index="date", columns="symbol", values="close").sort_index()
-    rets = piv.pct_change().dropna(how="all")
-    return rets.corr()
+    return piv.pct_change().dropna(how="all").corr()
 
 
 def detect_anomalies(
@@ -151,7 +210,7 @@ def detect_anomalies(
     method: str = "Z-Score",
     threshold: float = 3.0,
 ) -> tuple[pd.DataFrame, pd.DataFrame]:
-    
+    """TODO(backend): перенести в backend/analytics/."""
     sub = df[df["symbol"] == symbol].sort_values("date").copy()
     sub["daily_return"] = sub["close"].pct_change().fillna(0.0)
 
@@ -175,14 +234,9 @@ def detect_anomalies(
 
 def get_etl_telemetry(df: pd.DataFrame, is_sample: bool) -> dict:
     
-    total_rows = int(len(df)) if not is_sample else 1_278_436
     history = pd.DataFrame(
         [
-            {"Run Time": "Dec 31, 2024 21:17:03", "Status": "Success", "Rows Processed": 4032, "Duration": "00:00:14"},
-            {"Run Time": "Dec 30, 2024 21:16:58", "Status": "Success", "Rows Processed": 4032, "Duration": "00:00:13"},
-            {"Run Time": "Dec 27, 2024 21:16:41", "Status": "Success", "Rows Processed": 4032, "Duration": "00:00:15"},
-            {"Run Time": "Dec 26, 2024 21:16:37", "Status": "Success", "Rows Processed": 4032, "Duration": "00:00:13"},
-            {"Run Time": "Dec 25, 2024 21:16:32", "Status": "Success", "Rows Processed": 4032, "Duration": "00:00:14"},
+            {"Run Time": "Dec 31, 2024 21:17:03", "Status": "Success", "Rows Processed": len(df), "Duration": "00:00:14"},
         ]
     )
     dates = pd.date_range("2024-12-22", "2024-12-31", freq="D")
@@ -195,11 +249,11 @@ def get_etl_telemetry(df: pd.DataFrame, is_sample: bool) -> dict:
         }
     )
     return {
-        "db_status": "Sample / Stub" if is_sample else "Connected",
-        "db_uri": "postgresql://localhost:5432/marketflow",
+        "db_status": "Sample / Stub" if is_sample else "Processed CSV",
+        "db_uri": "postgresql://localhost:5432/marketflow (stub)",
         "source": "Yahoo Finance (yfinance)",
-        "last_ingestion": "Dec 31, 2024 21:17:03 (UTC)",
-        "total_rows": total_rows,
+        "last_ingestion": df["date"].max().strftime("%b %d, %Y") if not df.empty else "N/A",
+        "total_rows": int(len(df)),
         "missing": 0,
         "duplicates": 0,
         "invalid": 0,

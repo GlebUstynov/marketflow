@@ -67,10 +67,11 @@ def render_dashboard(df: pd.DataFrame, source_label: str, is_sample: bool) -> No
     with rcol:
         st.markdown('<div class="panel-card">', unsafe_allow_html=True)
         st.subheader("Asset Summary")
-        disp = summary[["Asset", "Latest Close", "Daily Return", "Cumulative Return", "Volume", "Sample Data"]].copy()
+        disp = summary[["Asset", "Latest Close", "Daily Return", "Cumulative Return", "Volume", "Source"]].copy()
         disp["Daily Return"] = disp["Daily Return"].map(lambda v: f"{v*100:+.2f}%")
         disp["Cumulative Return"] = disp["Cumulative Return"].map(lambda v: f"{v*100:+.2f}%")
         disp["Volume"] = disp["Volume"].map(lambda v: f"{v:,}")
+
         st.dataframe(disp, use_container_width=True, hide_index=True)
         render_csv_export(summary, "marketflow_asset_summary.csv")
         st.markdown("</div>", unsafe_allow_html=True)
