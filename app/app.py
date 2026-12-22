@@ -14,12 +14,10 @@ st.set_page_config(
     initial_sidebar_state="expanded",
 )
 
-try:
-    from app.styles import apply_theme
-except ModuleNotFoundError:
-    from styles import apply_theme
+from styles import apply_theme
 
 apply_theme()
+
 
 APP_DIR = Path(__file__).resolve().parent
 ROOT_DIR = APP_DIR.parent
