@@ -7,15 +7,19 @@ import plotly.graph_objects as go
 from plotly.subplots import make_subplots
 import streamlit as st
 
-# ---------------------------------------------------------------------------
-# 1. APP SETTINGS & PATHS
-# ---------------------------------------------------------------------------
 st.set_page_config(
     page_title="MarketFlow — Dashboard",
     page_icon="📈",
     layout="wide",
     initial_sidebar_state="expanded",
 )
+
+try:
+    from app.styles import apply_theme
+except ModuleNotFoundError:
+    from styles import apply_theme
+
+apply_theme()
 
 APP_DIR = Path(__file__).resolve().parent
 ROOT_DIR = APP_DIR.parent
@@ -25,108 +29,6 @@ PROCESSED_CSV = ROOT_DIR / "data" / "processed" / "processed_market_data.csv"
 REQUIRED_COLUMNS = ["date", "symbol", "open", "high", "low", "close", "volume"]
 PRICE_COLUMNS = ["open", "high", "low", "close"]
 DEFAULT_SYMBOLS = ["AAPL", "MSFT", "NVDA", "SPY"]
-
-# 
-# STYLES 
-
-st.markdown(
-    """
-    <style>
-        .stApp {
-            background-color: #0b1115;
-            color: #e6edf3;
-        }
-        [data-testid="stSidebar"] {
-            background-color: #080d10;
-            border-right: 1px solid #1b2830;
-        }
-        .brand-title {
-            font-size: 1.65rem;
-            font-weight: 800;
-            color: #3be37d;
-            line-height: 1.1;
-            margin-bottom: 0.15rem;
-        }
-        .brand-sub {
-            font-size: 0.8rem;
-            color: #8b9bb0;
-            margin-bottom: 1.4rem;
-        }
-        .kpi-card {
-            background: #111a20;
-            border: 1px solid #1f2f38;
-            border-radius: 12px;
-            padding: 14px 16px;
-        }
-        .kpi-label {
-            font-size: 0.82rem;
-            color: #9fb0c2;
-            margin-bottom: 4px;
-        }
-        .kpi-value {
-            font-size: 1.55rem;
-            font-weight: 700;
-            color: #f3f7fa;
-        }
-        .kpi-green {
-            color: #3be37d;
-        }
-        .kpi-red {
-            color: #ff6b6b;
-        }
-        .kpi-sub {
-            font-size: 0.78rem;
-            color: #7d8fa3;
-            margin-top: 2px;
-        }
-        .panel-card {
-            background: #111a20;
-            border: 1px solid #1f2f38;
-            border-radius: 12px;
-            padding: 14px 16px;
-            margin-top: 10px;
-        }
-        .badge-sample {
-            display: inline-block;
-            background: rgba(245, 158, 11, 0.16);
-            color: #fbbf24;
-            border: 1px solid rgba(245, 158, 11, 0.45);
-            border-radius: 999px;
-            padding: 2px 10px;
-            font-size: 0.78rem;
-            font-weight: 600;
-            margin-left: 8px;
-            vertical-align: middle;
-        }
-        .badge-csv {
-            display: inline-block;
-            background: rgba(59, 227, 125, 0.14);
-            color: #3be37d;
-            border: 1px solid rgba(59, 227, 125, 0.4);
-            border-radius: 999px;
-            padding: 2px 10px;
-            font-size: 0.78rem;
-            font-weight: 600;
-            margin-left: 8px;
-            vertical-align: middle;
-        }
-        div.stButton > button[kind="primary"] {
-            background-color: #3be37d;
-            color: #07120b;
-            font-weight: 700;
-            border: none;
-            border-radius: 8px;
-        }
-        div.stButton > button[kind="primary"]:hover {
-            background-color: #2ec96b;
-            color: #07120b;
-        }
-    </style>
-    """,
-    unsafe_allow_html=True,
-)
-
-
 
 # 2. SAMPLE DATA
 
@@ -245,11 +147,12 @@ with st.sidebar:
     st.markdown('<div class="brand-sub">Student FinTech Analytics</div>', unsafe_allow_html=True)
 
     nav_section = st.radio(
-        "Navigation",
-        ["Dashboard", "Analytics", "Anomalies", "Data & ETL"],
-        index=0,
-        label_visibility="collapsed",
-    )
+    "Navigation",
+    ["Dashboard", "Analytics", "Anomalies", "Data & ETL"],
+    index=0,
+    key="sidebar_nav_radio",
+    label_visibility="collapsed",
+)
 
 data_all, source_label, is_sample_data = load_market_data()
 available_symbols = sorted(data_all["symbol"].unique().tolist())
