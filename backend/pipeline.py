@@ -8,7 +8,7 @@ from backend.database.postgres_storage import (
 )
 
 from backend.ingestion.market_data import fetch_multiple_assets
-from backend.processing.normalization import process_market_data
+from backend.processing.normalization import process_market_data_with_report
 from backend.database.csv_storage import (
     save_processed_data,
     load_processed_data
@@ -33,6 +33,7 @@ class MarketDataPipeline:
         self.symbols = symbols
         self.period = period
         self.interval = interval
+        self.quality_report: dict[str, int | float] = {}
 
 
     def run(self) -> pd.DataFrame:
@@ -51,8 +52,13 @@ class MarketDataPipeline:
         return fetch_multiple_assets(self.symbols, self.period, self.interval)
 
 
-    def transform(self, raw_data: dict[str, pd.DataFrame]) -> pd.DataFrame:
-        return process_market_data(raw_data)
+    def transform(
+    self, raw_data: dict[str, pd.DataFrame]
+    ) -> pd.DataFrame:
+        processed_data, self.quality_report = (
+        process_market_data_with_report(raw_data)
+    )
+        return processed_data
 
 
     def load(self, data: pd.DataFrame) -> None:
