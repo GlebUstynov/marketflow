@@ -8,6 +8,13 @@ def calculate_sharpe_ratio(
     risk_free_rate: float = 0.0,
     trading_days: int = 252
 ) -> pd.DataFrame:
+
+    if not np.isfinite(trading_days) or trading_days <= 0:
+        raise ValueError("Trading days must be finite and positive")
+
+    if not np.isfinite(risk_free_rate):
+        raise ValueError("Risk-free rate must be finite")
+    
     df_copy = data.copy()
     stats = df_copy.groupby("symbol")["daily_return"].agg(["mean", "std"])
     daily_risk_free_rate = risk_free_rate / trading_days
@@ -39,6 +46,10 @@ def calculate_historical_var(
     data: pd.DataFrame,
     confidence_level: float = 0.95
 ) -> pd.DataFrame:
+
+    if not 0 < confidence_level < 1:
+        raise ValueError("Confidence level must be between 0 and 1")
+
     df_copy = data.copy()
     quantile_level = 1 - confidence_level
     historical_var = df_copy.groupby("symbol")["daily_return"].quantile(quantile_level)

@@ -6,6 +6,13 @@ def detect_return_anomalies(
     window: int = 20,
     threshold: float = 3.0
 ) -> pd.DataFrame:
+
+    if not isinstance(window, (int, np.integer)) or window < 2:
+        raise ValueError("Window must be an integer of at least 2")
+
+    if not np.isfinite(threshold) or threshold <= 0:
+        raise ValueError("Threshold must be finite and positive")
+    
     df_copy = data.copy()
     df_copy = df_copy.sort_values(["symbol", "date"])
     df_copy["return_rolling_mean"] = (
@@ -28,6 +35,14 @@ def detect_volume_anomalies(
     window: int = 20,
     threshold: float = 3.0
 ) -> pd.DataFrame:
+
+    if not isinstance(window, (int, np.integer)) or window < 2:
+        raise ValueError("Window must be an integer of at least 2")
+
+    if not np.isfinite(threshold) or threshold <= 0:
+        raise ValueError("Threshold must be finite and positive")
+
+    
     df_copy = data.copy()
     df_copy = df_copy.sort_values(["symbol", "date"])
 

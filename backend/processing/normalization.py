@@ -1,4 +1,5 @@
 import pandas as pd 
+import numpy as np
 
 REQUIRED_COLUMNS=["date", "symbol", "open", "high", "low", "close", "volume"]
 
@@ -29,6 +30,13 @@ def validate_market_data_with_report(
     missing_values = total_records - len(validated_data)
 
     before_ohlcv = len(validated_data)
+
+    numeric_columns = ["open", "high", "low", "close", "volume"]
+
+    if not validated_data.empty:
+        validated_data = validated_data[
+        np.isfinite(validated_data[numeric_columns]).all(axis=1)
+    ]
 
     validated_data=validated_data[
         (validated_data["open"]>0) & (validated_data["high"]>0) & (validated_data["low"]>0) 

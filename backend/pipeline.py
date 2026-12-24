@@ -30,7 +30,9 @@ class MarketDataPipeline:
 
     def __init__(self, symbols: list[str], period: str = "5y", interval: str = "1d" ) -> None:
 
-        self.symbols = symbols
+        self.symbols = list(dict.fromkeys(
+            symbol.strip().upper() for symbol in symbols
+        ))
         self.period = period
         self.interval = interval
         self.quality_report: dict[str, int | float] = {}
@@ -69,15 +71,25 @@ class MarketDataPipeline:
             print("PostgreSQL unavailable.")
 
     def load_cached_data(self) -> pd.DataFrame:
-        try: 
+        try:
             cached_data = load_market_data()
             cached_data = cached_data[
-                cached_data["symbol"].isin(self.symbols)
+            cached_data["symbol"].isin(self.symbols)
             ].reset_index(drop=True)
+
             cached_symbols = set(cached_data["symbol"].unique())
+
             if not cached_data.empty and cached_symbols == set(self.symbols):
                 print("Using PostgreSQL cache.")
                 return cached_data
-        except(SQLAlchemyError, KeyError):
+
+        except (SQLAlchemyError, KeyError):
             print("PostgreSQL unavailable.")
-        return load_processed_data()
+
+        cached_data = load_processed_data()
+
+        cached_data = cached_data[
+            cached_data["symbol"].isin(self.symbols)
+        ].reset_index(drop=True)
+
+        return cached_data

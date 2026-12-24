@@ -17,10 +17,13 @@ def calculate_cumulative_returns(
     data: pd.DataFrame
 ) -> pd.DataFrame:
     df_copy = data.copy()
+    df_copy = df_copy.sort_values(["symbol", "date"])
+
     series_daily = pd.Series(df_copy["daily_return"])
     series_daily = series_daily.fillna(0)
     daily_res = series_daily + 1
     daily_res = daily_res.groupby(df_copy["symbol"])
+
     df_copy["cumulative_return"] = daily_res.cumprod() - 1
 
     return df_copy
@@ -56,10 +59,15 @@ def calculate_annualized_volatility(
     data: pd.DataFrame,
     trading_days: int = 252
 ) -> pd.DataFrame:
+    if not np.isfinite(trading_days) or trading_days <= 0:
+        raise ValueError("Trading days must be finite and positive")
+
     df_copy = data.copy()
+
     df_copy["annualized_volatility"] = (
-    df_copy["rolling_volatility"] * np.sqrt(trading_days)
+        df_copy["rolling_volatility"] * np.sqrt(trading_days)
     )
+
     return df_copy
 
 
