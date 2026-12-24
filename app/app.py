@@ -1,7 +1,9 @@
 from __future__ import annotations
-import streamlit as st
+
 from pathlib import Path
 import sys
+
+import streamlit as st
 
 ROOT_DIR = Path(__file__).resolve().parent.parent
 if str(ROOT_DIR) not in sys.path:
@@ -16,9 +18,6 @@ from app.pages_views import (
 )
 from app.styles import apply_theme
 
-# ---------------------------------------------------------------------------
-# 1. APP SETTINGS & THEME
-# ---------------------------------------------------------------------------
 st.set_page_config(
     page_title="MarketFlow — FinTech Analytics",
     page_icon="📈",
@@ -28,15 +27,9 @@ st.set_page_config(
 
 apply_theme()
 
-# ---------------------------------------------------------------------------
-# 2. SIDEBAR NAVIGATION 
-# ---------------------------------------------------------------------------
 with st.sidebar:
     st.markdown('<div class="brand-title">MarketFlow</div>', unsafe_allow_html=True)
-    st.markdown(
-        '<div class="brand-sub">Student FinTech Analytics</div>',
-        unsafe_allow_html=True,
-    )
+    st.markdown('<div class="brand-sub">Student FinTech Analytics</div>', unsafe_allow_html=True)
     nav_section = st.radio(
         "Navigation",
         ["Dashboard", "Analytics", "Anomalies", "Data & ETL"],
@@ -45,20 +38,34 @@ with st.sidebar:
         label_visibility="collapsed",
     )
 
-# ---------------------------------------------------------------------------
-# 3. DATA LOADING & PAGE ROUTING
-# ---------------------------------------------------------------------------
 try:
-    data_all, source_label, is_sample_data = load_market_data()
+    payload = load_market_data()
 except Exception as exc:
-    st.error(f"Error loading market data: {exc}")
+    st.error(f"Failed to load market data: {exc}")
     st.stop()
 
+data_all = payload.get("df")
+if data_all is None or data_all.empty:
+    st.warning("Market dataset is empty. Check backend pipeline, PostgreSQL, or CSV storage.")
+    st.stop()
+
+if "symbol" not in data_all.columns or data_all["symbol"].dropna().empty:
+    st.warning("No available assets found in the loaded dataset.")
+    st.stop()
+
+if payload.get("error"):
+    st.warning(f"ETL fallback triggered: {payload['error']}")
+
+if payload.get("is_sample"):
+    st.info("Running in Sample Data mode because live ETL, PostgreSQL, and processed CSV are unavailable.")
+elif payload.get("mode") == "Offline":
+    st.caption(f"Offline Mode active — loaded from {payload.get('source_label')}.")
+
 if nav_section == "Dashboard":
-    render_dashboard(data_all, source_label, is_sample_data)
+    render_dashboard(payload)
 elif nav_section == "Analytics":
-    render_analytics(data_all, source_label, is_sample_data)
+    render_analytics(payload)
 elif nav_section == "Anomalies":
-    render_anomalies(data_all, source_label, is_sample_data)
+    render_anomalies(payload)
 elif nav_section == "Data & ETL":
-    render_data_etl(data_all, source_label, is_sample_data)
+    render_data_etl(payload)
