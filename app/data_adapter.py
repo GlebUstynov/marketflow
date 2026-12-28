@@ -337,7 +337,7 @@ def run_anomalies_from_backend(
 
 def get_postgres_status() -> tuple[str, str]:
     if not os.environ.get("MARKETFLOW_DB_PASSWORD"):
-        return "Missing Password", "warn"
+        return "Not Configured", "warn"
     try:
         engine = get_engine()
         with engine.connect() as conn:

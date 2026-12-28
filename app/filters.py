@@ -126,7 +126,7 @@ def render_anomaly_filters(
         )
     with c6:
         st.markdown("<div style='height: 28px;'></div>", unsafe_allow_html=True)
-        if st.button("Run Detection", type="primary", use_container_width=True, key=f"{state_key}_btn"):
+        if st.button("Detect", type="primary", use_container_width=True, key=f"{state_key}_btn"):
             if isinstance(picked, (list, tuple)) and len(picked) == 2:
                 s_d, e_d = min(picked[0], picked[1]), max(picked[0], picked[1])
                 s_d = max(min_d, min(s_d, max_d))

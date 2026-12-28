@@ -56,7 +56,6 @@ def _render_kpi_card(
     value: str,
     sub: str = "",
     tone: str = "neutral",
-    icon: str = "",
 ) -> None:
     tone_cls = {
         "ok": "kpi-card-ok",
@@ -68,12 +67,11 @@ def _render_kpi_card(
         "warn": "kpi-amber",
         "err": "kpi-red",
     }.get(tone, "")
-    icon_html = f'<span class="kpi-icon {val_cls}">{icon}</span>' if icon else ""
     sub_html = f'<div class="kpi-sub">{sub}</div>' if sub else ""
     st.markdown(
         f"""
         <div class="kpi-card {tone_cls}">
-            <div class="kpi-top">{icon_html}<span class="kpi-label">{label}</span></div>
+            <div class="kpi-top"><span class="kpi-label">{label}</span></div>
             <div class="kpi-value {val_cls}">{value}</div>
             {sub_html}
         </div>
@@ -89,7 +87,7 @@ def render_dashboard(bundle: dict[str, Any]) -> None:
     has_error = bool(bundle.get("error"))
 
     _render_page_header(
-        "Dashboard",
+        "Overview",
         "Asset overview, performance, and key market metrics",
         source_badge(source_label, is_sample, is_error=has_error),
     )
@@ -121,24 +119,23 @@ def render_dashboard(bundle: dict[str, Any]) -> None:
     k1, k2, k3, k4 = st.columns(4)
     with k1:
         _render_kpi_card(
-            f"Latest Close ({lead})",
+            f"Close Price ({lead})",
             f"${last_close:,.2f}",
             lead_df["date"].iloc[-1].strftime("%b %d, %Y"),
-            icon="PX",
         )
     with k2:
         tone = "ok" if pd.notna(daily_ret) and daily_ret > 0 else ("err" if pd.notna(daily_ret) and daily_ret < 0 else "neutral")
-        _render_kpi_card("Daily Return", _fmt_pct(daily_ret), "Latest session", tone=tone, icon="DR")
+        _render_kpi_card("Daily Return", _fmt_pct(daily_ret), "Selected Period", tone=tone)
     with k3:
         tone = "ok" if pd.notna(cum_ret) and cum_ret > 0 else ("err" if pd.notna(cum_ret) and cum_ret < 0 else "neutral")
-        _render_kpi_card("Cumulative Return", _fmt_pct(cum_ret), "Selected period", tone=tone, icon="CR")
+        _render_kpi_card("Cumulative Return", _fmt_pct(cum_ret), "Selected Period", tone=tone)
     with k4:
-        _render_kpi_card("Volume", f"{vol:,}", f"({lead}, latest)", icon="VOL")
+        _render_kpi_card("Volume", f"{vol:,}", f"{lead}, latest")
 
     with st.container(border=True):
         h1, h2 = st.columns([6.5, 1.5])
         with h1:
-            st.subheader(f"{lead} Price History")
+            st.subheader(f"{lead} Price & Volume")
         with h2:
             st.markdown('<div class="chart-toggle">', unsafe_allow_html=True)
             mode = st.radio(
@@ -154,11 +151,12 @@ def render_dashboard(bundle: dict[str, Any]) -> None:
     lcol, rcol = st.columns([1.2, 1.05])
     with lcol:
         with st.container(border=True):
-            st.subheader("Normalized Performance (Base = 100)")
+            st.subheader("Relative Performance")
+            st.caption("Base = 100")
             st.plotly_chart(normalized_performance_chart(filtered, assets), use_container_width=True)
     with rcol:
         with st.container(border=True):
-            st.subheader("Asset Summary")
+            st.subheader("Market Summary")
             rows = []
             for sym in assets:
                 grp = filtered[filtered["symbol"] == sym].sort_values("date")
@@ -169,7 +167,7 @@ def render_dashboard(bundle: dict[str, Any]) -> None:
                 rows.append(
                     {
                         "Asset": sym,
-                        "Latest Close": round(lc, 2),
+                        "Close Price": round(lc, 2),
                         "Daily Return": float(grp["daily_return"].iloc[-1]) if "daily_return" in grp.columns else float("nan"),
                         "Cumulative Return": (lc / fc - 1.0) if fc else float("nan"),
                         "Volume": int(grp["volume"].iloc[-1]),
@@ -178,7 +176,7 @@ def render_dashboard(bundle: dict[str, Any]) -> None:
             summary = pd.DataFrame(rows)
             if not summary.empty:
                 disp = summary.copy()
-                disp["Latest Close"] = disp["Latest Close"].map(lambda v: f"{v:,.2f}")
+                disp["Close Price"] = disp["Close Price"].map(lambda v: f"{v:,.2f}")
                 disp["Daily Return"] = disp["Daily Return"].map(_fmt_pct)
                 disp["Cumulative Return"] = disp["Cumulative Return"].map(_fmt_pct)
                 disp["Volume"] = disp["Volume"].map(lambda v: f"{v:,}")
@@ -193,7 +191,7 @@ def render_analytics(bundle: dict[str, Any]) -> None:
     has_error = bool(bundle.get("error"))
 
     _render_page_header(
-        "Financial & Risk Analytics",
+        "Analytics",
         "Return, risk, correlation, and drawdown analysis",
         source_badge(source_label, is_sample, is_error=has_error),
     )
@@ -240,46 +238,42 @@ def render_analytics(bundle: dict[str, Any]) -> None:
         _render_kpi_card(
             f"Annualized Volatility ({lead})",
             "N/A" if pd.isna(ann_vol) else f"{ann_vol * 100:.2f}%",
-            "Rolling 252d",
-            icon="VOL",
+            "Rolling Window: 252d",
         )
     with k2:
         tone = "ok" if pd.notna(sharpe) and sharpe > 0 else ("err" if pd.notna(sharpe) and sharpe < 0 else "neutral")
         _render_kpi_card(
             f"Sharpe Ratio ({lead})",
             _fmt_num(sharpe),
-            f"Rf = {DEFAULT_RISK_FREE_RATE:.1%}",
+            f"Risk-Free Rate: {DEFAULT_RISK_FREE_RATE:.1%}",
             tone=tone,
-            icon="SR",
         )
     with k3:
         _render_kpi_card(
             f"Max Drawdown ({lead})",
             "N/A" if pd.isna(max_dd) else f"{max_dd * 100:.2f}%",
-            "Peak-to-trough",
+            "Selected Period",
             tone="err" if pd.notna(max_dd) else "neutral",
-            icon="DD",
         )
     with k4:
         _render_kpi_card(
-            f"Historical VaR ({lead})",
+            f"Historical VaR (95%) ({lead})",
             _fmt_var(var_val),
-            "95% confidence",
+            "Confidence Level: 95%",
             tone="err" if pd.notna(var_val) else "neutral",
-            icon="VAR",
         )
 
     c1, c2 = st.columns(2)
     with c1:
         with st.container(border=True):
-            st.subheader("Correlation Matrix (Daily Returns)")
+            st.subheader("Return Correlations")
             if not corr_df.empty:
                 st.plotly_chart(correlation_heatmap_chart(corr_df), use_container_width=True)
             else:
                 st.info("Correlation matrix is unavailable.")
     with c2:
         with st.container(border=True):
-            st.subheader(f"Cumulative Return Comparison ({lead} vs {DEFAULT_BENCHMARK})")
+            st.subheader(f"{lead} vs. {DEFAULT_BENCHMARK}")
             st.plotly_chart(benchmark_comparison_chart(calc_df, lead, DEFAULT_BENCHMARK), use_container_width=True)
 
     c3, c4 = st.columns(2)
@@ -289,7 +283,7 @@ def render_analytics(bundle: dict[str, Any]) -> None:
             st.plotly_chart(drawdown_chart(filtered, lead), use_container_width=True)
     with c4:
         with st.container(border=True):
-            st.subheader("Risk Metrics Summary")
+            st.subheader("Risk Metrics")
             if not risk_df.empty:
                 disp = risk_df.copy()
                 if "max_drawdown" in disp.columns:
@@ -306,7 +300,7 @@ def render_analytics(bundle: dict[str, Any]) -> None:
                 render_csv_export(risk_df, "marketflow_risk_summary.csv")
 
     with st.container(border=True):
-        st.subheader(f"Moving Averages & Volatility ({lead})")
+        st.subheader("Moving Averages & Volatility")
         m1, m2 = st.columns(2)
         with m1:
             st.plotly_chart(moving_averages_chart(filtered, lead), use_container_width=True)
@@ -321,7 +315,7 @@ def render_anomalies(bundle: dict[str, Any]) -> None:
     has_error = bool(bundle.get("error"))
 
     _render_page_header(
-        "Anomaly Detection",
+        "Anomalies",
         "Identify unusual price movements and outliers in market data",
         source_badge(source_label, is_sample, is_error=has_error),
     )
@@ -341,13 +335,13 @@ def render_anomalies(bundle: dict[str, Any]) -> None:
 
     k1, k2, k3, k4 = st.columns(4)
     with k1:
-        _render_kpi_card("Anomaly Count", str(anom_n), f"{sym}, selected period", tone="err" if anom_n else "neutral", icon="CNT")
+        _render_kpi_card("Detected Anomalies", str(anom_n), "Selected Period", tone="err" if anom_n else "neutral")
     with k2:
-        _render_kpi_card("Threshold", f"|z| >= {thresh:.1f}", f"Window: {window}", icon="THR")
+        _render_kpi_card("Threshold", f"|z| >= {thresh:.1f}", f"Rolling Window: {window}")
     with k3:
-        _render_kpi_card("Latest Event", latest_event_str, f"{anom_type} outlier" if not events.empty else "No outliers", icon="LST")
+        _render_kpi_card("Last Anomaly", latest_event_str, anom_type if not events.empty else "No outliers")
     with k4:
-        _render_kpi_card("Anomaly Rate", "N/A" if pd.isna(rate) else f"{rate:.2f}%", f"{anom_n} / {valid_n} obs", tone="ok" if not anom_n else "warn", icon="PCT")
+        _render_kpi_card("Anomaly Rate", "N/A" if pd.isna(rate) else f"{rate:.2f}%", f"{anom_n} / {valid_n}", tone="ok" if not anom_n else "warn")
 
     with st.container(border=True):
         st.subheader(f"{sym} {anom_type} Anomalies")
@@ -356,7 +350,7 @@ def render_anomalies(bundle: dict[str, Any]) -> None:
     lcol, rcol = st.columns([1.15, 1.0])
     with lcol:
         with st.container(border=True):
-            st.subheader(f"Anomaly Events ({sym})")
+            st.subheader(f"{sym} Events")
             if events.empty:
                 st.info("No anomalies detected.")
             else:
@@ -374,7 +368,7 @@ def render_anomalies(bundle: dict[str, Any]) -> None:
                 render_csv_export(events[cols], f"anomalies_{sym.lower()}.csv")
     with rcol:
         with st.container(border=True):
-            st.subheader("Z-Score Series")
+            st.subheader("Rolling Z-Score")
             st.plotly_chart(zscore_chart(scored, thresh), use_container_width=True)
 
 
@@ -385,12 +379,12 @@ def render_data_etl(bundle: dict[str, Any]) -> None:
     has_error = bool(bundle.get("error"))
 
     _render_page_header(
-        "Data & ETL",
+        "Data Pipeline",
         "Data ingestion, processing pipeline, and data quality monitoring",
         source_badge(source_label, is_sample, is_error=has_error),
     )
 
-    if st.button("Run ETL Pipeline", type="primary"):
+    if st.button("Refresh Data", type="primary"):
         st.session_state["mf_force_etl"] = True
         st.rerun()
 
@@ -412,29 +406,28 @@ def render_data_etl(bundle: dict[str, Any]) -> None:
 
     r1 = st.columns(4)
     with r1[0]:
-        _render_kpi_card("Mode", mode_disp, tone="err" if has_error else ("warn" if is_sample else "ok"), icon="MOD")
+        _render_kpi_card("Mode", mode_disp, tone="err" if has_error else ("warn" if is_sample else "ok"))
     with r1[1]:
-        _render_kpi_card("Data Source", source_disp, tone="warn" if is_sample else "ok", icon="SRC")
+        _render_kpi_card("Data Source", source_disp, tone="warn" if is_sample else "ok")
     with r1[2]:
-        _render_kpi_card("PostgreSQL Status", db_status, tone=db_tone, icon="DB")
+        _render_kpi_card("PostgreSQL Status", db_status, tone=db_tone)
     with r1[3]:
-        _render_kpi_card("Total Rows", f"{int(meta.get('records', 0)):,}", "Loaded dataset", icon="ROW")
+        _render_kpi_card("Records Loaded", f"{int(meta.get('records', 0)):,}")
 
     r2 = st.columns(4)
     with r2[0]:
         _render_kpi_card(
-            "Asset Coverage",
+            "Data Coverage",
             f"{coverage_pct:.1f}%",
             f"{len(req_set & avail_set)} / {len(req_set)} assets",
             tone=coverage_tone,
-            icon="COV",
         )
     with r2[1]:
-        _render_kpi_card("Execution Time", exec_str, "Pipeline run", icon="RUN")
+        _render_kpi_card("Runtime", exec_str)
     with r2[2]:
-        _render_kpi_card("Requested Period", str(meta.get("period", "N/A")), "Lookback window", icon="PRD")
+        _render_kpi_card("Requested Period", str(meta.get("period", "N/A")))
     with r2[3]:
-        _render_kpi_card("Data Interval", str(meta.get("interval", "N/A")), "Bar granularity", icon="INT")
+        _render_kpi_card("Frequency", str(meta.get("interval", "N/A")))
 
     all_assets = sorted(req_set | avail_set | set(missing))
     coverage_rows = []
@@ -466,7 +459,7 @@ def render_data_etl(bundle: dict[str, Any]) -> None:
         return ""
 
     with st.container(border=True):
-        st.subheader("Asset Coverage")
+        st.subheader("Data Coverage")
         if coverage_rows:
             cov_df = pd.DataFrame(coverage_rows)
             st.dataframe(cov_df.style.map(_style_status, subset=["Status"]), use_container_width=True, hide_index=True)
@@ -484,26 +477,26 @@ def render_data_etl(bundle: dict[str, Any]) -> None:
         dup_recs = int(qr.get("duplicate_records", 0))
 
         with st.container(border=True):
-            st.subheader("Data Quality (Latest Ingestion)")
+            st.subheader("Data Quality")
             q1 = st.columns(4)
             with q1[0]:
-                _render_kpi_card("Total Records", f"{total_rec:,}", icon="TOT")
+                _render_kpi_card("Total Records", f"{total_rec:,}")
             with q1[1]:
-                _render_kpi_card("Valid Records", f"{valid_rec:,}", tone="ok", icon="VAL")
+                _render_kpi_card("Valid Records", f"{valid_rec:,}", tone="ok")
             with q1[2]:
-                _render_kpi_card("Rejected Records", f"{rejected_rec:,}", tone="err" if rejected_rec > 0 else "ok", icon="REJ")
+                _render_kpi_card("Rejected Records", f"{rejected_rec:,}", tone="err" if rejected_rec > 0 else "ok")
             with q1[3]:
-                _render_kpi_card("Quality Score", f"{quality_score:.2f}%", tone="ok" if quality_score >= 99.0 else "warn", icon="QRY")
+                _render_kpi_card("Quality Score", f"{quality_score:.2f}%", tone="ok" if quality_score >= 99.0 else "warn")
 
             q2 = st.columns(3)
             with q2[0]:
-                _render_kpi_card("Missing Values", f"{missing_vals:,}", tone="warn" if missing_vals > 0 else "ok", icon="MIS")
+                _render_kpi_card("Missing Values", f"{missing_vals:,}", tone="warn" if missing_vals > 0 else "ok")
             with q2[1]:
-                _render_kpi_card("Invalid OHLCV", f"{invalid_ohlcv:,}", tone="err" if invalid_ohlcv > 0 else "ok", icon="INV")
+                _render_kpi_card("Invalid OHLCV", f"{invalid_ohlcv:,}", tone="err" if invalid_ohlcv > 0 else "ok")
             with q2[2]:
-                _render_kpi_card("Duplicate Records", f"{dup_recs:,}", tone="warn" if dup_recs > 0 else "ok", icon="DUP")
+                _render_kpi_card("Duplicate Records", f"{dup_recs:,}", tone="warn" if dup_recs > 0 else "ok")
     else:
         st.info("Quality report is N/A outside Online ETL mode; no synthetic run history is displayed.")
 
-    with st.expander("Debug Metadata", expanded=False):
+    with st.expander("Technical Details", expanded=False):
         st.json(meta)

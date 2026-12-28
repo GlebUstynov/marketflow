@@ -19,7 +19,13 @@ from app.pages_views import (
 )
 from app.styles import apply_theme
 
-PAGES = ["Dashboard", "Analytics", "Anomalies", "Data & ETL"]
+PAGES = [
+    ("Dashboard", "Overview"),
+    ("Analytics", "Analytics"),
+    ("Anomalies", "Anomalies"),
+    ("Data & ETL", "Data Pipeline"),
+]
+PAGE_KEYS = [key for key, _ in PAGES]
 
 st.set_page_config(
     page_title="MarketFlow — FinTech Analytics",
@@ -30,23 +36,23 @@ st.set_page_config(
 
 apply_theme()
 
-if "mf_page" not in st.session_state or st.session_state["mf_page"] not in PAGES:
+if "mf_page" not in st.session_state or st.session_state["mf_page"] not in PAGE_KEYS:
     st.session_state["mf_page"] = "Dashboard"
 
 with st.sidebar:
     st.markdown('<div class="brand-title">MarketFlow</div>', unsafe_allow_html=True)
     st.markdown('<div class="nav-wrap">', unsafe_allow_html=True)
-    for page in PAGES:
-        is_active = st.session_state["mf_page"] == page
+    for page_key, page_label in PAGES:
+        is_active = st.session_state["mf_page"] == page_key
         btn_type = "primary" if is_active else "secondary"
         if st.button(
-            page,
-            key=f"nav_btn_{page}",
+            page_label,
+            key=f"nav_btn_{page_key}",
             type=btn_type,
             use_container_width=True,
         ):
-            if st.session_state["mf_page"] != page:
-                st.session_state["mf_page"] = page
+            if st.session_state["mf_page"] != page_key:
+                st.session_state["mf_page"] = page_key
                 st.rerun()
     st.markdown("</div>", unsafe_allow_html=True)
 
@@ -57,7 +63,7 @@ bundle = load_pipeline_session(symbols=DEFAULT_SYMBOLS, period="5y", interval="1
 
 df = bundle.get("df")
 if df is None or df.empty:
-    st.warning("Market dataset is empty. Trigger ETL in Data & ETL or verify storage.")
+    st.warning("Market dataset is empty. Refresh Data in Data Pipeline or verify storage.")
     st.stop()
 
 if "symbol" not in df.columns or df["symbol"].dropna().empty:
