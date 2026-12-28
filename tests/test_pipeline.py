@@ -1,11 +1,13 @@
 from unittest.mock import patch
 
 import pandas as pd
+import pytest
 from sqlalchemy.exc import SQLAlchemyError
 
-from backend.pipeline import run_pipeline
-
-
+from backend.pipeline import (
+    run_pipeline,
+    run_pipeline_with_metadata,
+)
 
 def test_pipeline_online_mode():
     raw_data = {
@@ -172,3 +174,53 @@ def test_pipeline_database_unavailable():
         mock_db_save.assert_not_called()
         mock_db_load.assert_called_once()
         mock_load.assert_called_once()
+
+@pytest.mark.parametrize(
+    "postgres_symbols, csv_symbols, expected_source",
+    [
+        (["AAPL", "NVDA"], ["AAPL"], "postgresql"),
+        (["AAPL", "NVDA"], [], "postgresql"),
+        (["AAPL"], ["AAPL", "NVDA"], "csv"),
+        (["AAPL"], ["AAPL"], "postgresql"),
+    ],
+)
+def test_pipeline_best_available_cache(
+    monkeypatch,
+    postgres_symbols,
+    csv_symbols,
+    expected_source,
+):
+    postgres_data = pd.DataFrame({"symbol": postgres_symbols})
+    csv_data = pd.DataFrame({"symbol": csv_symbols})
+
+    monkeypatch.setattr(
+        "backend.pipeline.fetch_multiple_assets",
+        lambda *args: {},
+    )
+
+    monkeypatch.setattr(
+        "backend.pipeline.load_market_data",
+        lambda: postgres_data,
+    )
+
+    monkeypatch.setattr(
+        "backend.pipeline.load_processed_data",
+        lambda: csv_data,
+    )
+
+    data, metadata = run_pipeline_with_metadata(
+        ["AAPL", "NVDA", "SPY"]
+    )
+
+    expected_symbols = (
+        postgres_symbols
+        if expected_source == "postgresql"
+        else csv_symbols
+    )
+
+    assert metadata["mode"] == "offline"
+    assert metadata["source"] == expected_source
+    assert set(data["symbol"]) == set(expected_symbols)
+    assert metadata["missing_symbols"] == sorted(
+        {"AAPL", "NVDA", "SPY"} - set(expected_symbols)
+    )
