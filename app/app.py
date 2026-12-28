@@ -6,10 +6,8 @@ import sys
 import streamlit as st
 
 ROOT_DIR = str(Path(__file__).resolve().parent.parent)
-
 if ROOT_DIR in sys.path:
     sys.path.remove(ROOT_DIR)
-
 sys.path.insert(0, ROOT_DIR)
 
 from app.data_adapter import DEFAULT_SYMBOLS, load_pipeline_session
@@ -21,6 +19,8 @@ from app.pages_views import (
 )
 from app.styles import apply_theme
 
+PAGES = ["Dashboard", "Analytics", "Anomalies", "Data & ETL"]
+
 st.set_page_config(
     page_title="MarketFlow — FinTech Analytics",
     page_icon="📈",
@@ -30,15 +30,27 @@ st.set_page_config(
 
 apply_theme()
 
+if "mf_page" not in st.session_state or st.session_state["mf_page"] not in PAGES:
+    st.session_state["mf_page"] = "Dashboard"
+
 with st.sidebar:
     st.markdown('<div class="brand-title">MarketFlow</div>', unsafe_allow_html=True)
-    nav_section = st.radio(
-        "Navigation",
-        ["Dashboard", "Analytics", "Anomalies", "Data & ETL"],
-        index=0,
-        key="sidebar_nav_radio",
-        label_visibility="collapsed",
-    )
+    st.markdown('<div class="nav-wrap">', unsafe_allow_html=True)
+    for page in PAGES:
+        is_active = st.session_state["mf_page"] == page
+        btn_type = "primary" if is_active else "secondary"
+        if st.button(
+            page,
+            key=f"nav_btn_{page}",
+            type=btn_type,
+            use_container_width=True,
+        ):
+            if st.session_state["mf_page"] != page:
+                st.session_state["mf_page"] = page
+                st.rerun()
+    st.markdown("</div>", unsafe_allow_html=True)
+
+nav_section = st.session_state["mf_page"]
 
 force_etl = bool(st.session_state.pop("mf_force_etl", False))
 bundle = load_pipeline_session(symbols=DEFAULT_SYMBOLS, period="5y", interval="1d", force_etl=force_etl)

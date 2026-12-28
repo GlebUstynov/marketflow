@@ -6,6 +6,7 @@ from typing import Any
 import numpy as np
 import pandas as pd
 import streamlit as st
+from sqlalchemy import text
 
 from backend.analytics.anomalies import (
     calculate_anomaly_summary,
@@ -26,6 +27,32 @@ REQUIRED_CORE_COLUMNS = {"date", "symbol", "open", "high", "low", "close", "volu
 BUNDLE_KEY = "mf_pipeline_bundle"
 ANALYTICS_KEY = "mf_analytics_bundle"
 
+MODE_LABELS = {
+    "online": "Online",
+    "offline": "Offline",
+    "sample": "Sample",
+    "unknown": "Unknown",
+}
+
+SOURCE_LABELS = {
+    "yahoo_finance": "Yahoo Finance",
+    "postgresql": "PostgreSQL",
+    "csv": "CSV",
+    "sample_data": "Sample Data",
+    "none": "None",
+    "unknown": "Unknown",
+}
+
+
+def format_mode_label(mode: Any) -> str:
+    key = str(mode or "unknown").strip().lower()
+    return MODE_LABELS.get(key, str(mode or "N/A"))
+
+
+def format_source_label(source: Any) -> str:
+    key = str(source or "unknown").strip().lower()
+    return SOURCE_LABELS.get(key, str(source or "N/A"))
+
 
 def normalize_market_frame(df: pd.DataFrame) -> pd.DataFrame:
     if df is None or df.empty:
@@ -41,7 +68,6 @@ def normalize_market_frame(df: pd.DataFrame) -> pd.DataFrame:
     if {"symbol", "date"}.issubset(out.columns):
         out = out.drop_duplicates(subset=["symbol", "date"], keep="last").sort_values(["symbol", "date"])
     return out.reset_index(drop=True)
-
 
 
 def _generate_sample_data(symbols: list[str], periods: int = 260) -> pd.DataFrame:
@@ -114,7 +140,6 @@ def _build_analytics_safe(
     return result
 
 
-
 def load_pipeline_session(
     symbols: list[str] | None = None,
     period: str = "5y",
@@ -169,7 +194,9 @@ def load_pipeline_session(
         risk_free_rate=DEFAULT_RISK_FREE_RATE,
     )
     enriched_df = analytics.get("market_data", market_df)
-    source_label = f"{metadata.get('mode', 'unknown')}:{metadata.get('source', 'unknown')}"
+    mode_disp = format_mode_label(metadata.get("mode"))
+    source_disp = format_source_label(metadata.get("source"))
+    source_label = f"{mode_disp}: {source_disp}"
 
     bundle = {
         "df": enriched_df,
@@ -229,7 +256,9 @@ def get_filtered_analytics(
         enriched["daily_return"] = enriched.groupby("symbol")["close"].pct_change(fill_method=None)
     if "cumulative_return" not in enriched.columns:
         enriched["cumulative_return"] = (
-            enriched.groupby("symbol")["close"].transform(lambda s: s / float(s.iloc[0]) - 1.0 if float(s.iloc[0]) else np.nan)
+            enriched.groupby("symbol")["close"].transform(
+                lambda s: s / float(s.iloc[0]) - 1.0 if float(s.iloc[0]) else np.nan
+            )
         )
 
     asset_only = enriched[enriched["symbol"].isin(assets)]
@@ -306,12 +335,13 @@ def run_anomalies_from_backend(
     return sliced, events, summary_df
 
 
-def get_postgres_status() -> str:
+def get_postgres_status() -> tuple[str, str]:
     if not os.environ.get("MARKETFLOW_DB_PASSWORD"):
-        return "Not checked"
+        return "Missing Password", "warn"
     try:
         engine = get_engine()
-        with engine.connect():
-            return "Connected"
+        with engine.connect() as conn:
+            conn.execute(text("SELECT 1"))
+        return "Connected", "ok"
     except Exception:
-        return "Unavailable"
+        return "Unavailable", "err"
