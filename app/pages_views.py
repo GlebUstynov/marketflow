@@ -18,14 +18,12 @@ from app.charts import (
 )
 from app.components import render_csv_export, render_kpi_row
 from app.data_adapter import (
+    DEFAULT_BENCHMARK,
+    DEFAULT_RISK_FREE_RATE,
     DEFAULT_SYMBOLS,
-    compute_asset_summary,
-    compute_benchmark_curve,
-    compute_correlation,
-    compute_risk_metrics,
-    detect_anomalies_stub,
+    get_filtered_analytics,
     get_postgres_status,
-    trigger_online_etl_refresh,
+    run_anomalies_from_backend,
 )
 from app.filters import render_anomaly_filters, render_multi_asset_filters
 from app.styles import source_badge
@@ -39,53 +37,40 @@ def _fmt_num(val: float, digits: int = 2) -> str:
     return "N/A" if pd.isna(val) else f"{val:.{digits}f}"
 
 
-def render_dashboard(payload: dict[str, Any]) -> None:
-    df: pd.DataFrame = payload["df"]
-    data_mode: str = payload["mode"]
-    source_label: str = payload["source_label"]
-    is_sample: bool = payload["is_sample"]
+def render_dashboard(bundle: dict[str, Any]) -> None:
+    df: pd.DataFrame = bundle["df"]
+    source_label: str = bundle["source_label"]
+    is_sample: bool = bundle["is_sample"]
 
     st.markdown(f"# Dashboard {source_badge(source_label, is_sample)}", unsafe_allow_html=True)
-    st.caption(f"Mode: {data_mode} | Asset overview, performance, and key market metrics")
-
     assets, start_d, end_d = render_multi_asset_filters(df, DEFAULT_SYMBOLS, state_key="dash_filters")
     if not assets:
-        st.warning("Select at least one asset to display the dashboard.")
+        st.warning("Select at least one asset.")
         return
 
-    filtered = df[
-        (df["symbol"].isin(assets))
-        & (df["date"].dt.date >= start_d)
-        & (df["date"].dt.date <= end_d)
-    ]
+    filtered = df[(df["symbol"].isin(assets)) & (df["date"].dt.date >= start_d) & (df["date"].dt.date <= end_d)]
     if filtered.empty:
-        st.warning("No observations found for the selected assets and date range.")
+        st.warning("No observations found for the selected filter.")
         return
 
-    summary = compute_asset_summary(filtered, source_label)
     lead = assets[0]
-    matched = summary[summary["Symbol"] == lead]
-    if matched.empty:
-        st.warning(f"No summary metrics available for {lead}.")
+    lead_df = filtered[filtered["symbol"] == lead].sort_values("date")
+    if lead_df.empty:
+        st.warning(f"No data for {lead}.")
         return
-    row = matched.iloc[0]
+
+    last_close = float(lead_df["close"].iloc[-1])
+    first_close = float(lead_df["close"].iloc[0])
+    daily_ret = float(lead_df["daily_return"].iloc[-1]) if "daily_return" in lead_df.columns else float("nan")
+    cum_ret = (last_close / first_close - 1.0) if first_close else float("nan")
+    vol = int(lead_df["volume"].iloc[-1])
 
     render_kpi_row(
         [
-            {"label": f"Latest Close ({lead})", "value": f"${row['Latest Close']:,.2f}", "sub": row["Last Date"]},
-            {
-                "label": "Daily Return",
-                "value": _fmt_pct(row["Daily Return"]),
-                "sub": f"({_fmt_num(row['Delta Abs'])})" if pd.notna(row["Delta Abs"]) else "N/A",
-                "tone": "positive" if pd.notna(row["Daily Return"]) and row["Daily Return"] > 0 else ("negative" if pd.notna(row["Daily Return"]) and row["Daily Return"] < 0 else "neutral"),
-            },
-            {
-                "label": "Cumulative Return",
-                "value": _fmt_pct(row["Cumulative Return"]),
-                "sub": "(Selected period)",
-                "tone": "positive" if pd.notna(row["Cumulative Return"]) and row["Cumulative Return"] > 0 else ("negative" if pd.notna(row["Cumulative Return"]) and row["Cumulative Return"] < 0 else "neutral"),
-            },
-            {"label": "Volume", "value": f"{row['Volume']:,}", "sub": f"({lead}, latest)"},
+            {"label": f"Latest Close ({lead})", "value": f"${last_close:,.2f}", "sub": lead_df["date"].iloc[-1].strftime("%b %d, %Y")},
+            {"label": "Daily Return", "value": _fmt_pct(daily_ret), "tone": "positive" if pd.notna(daily_ret) and daily_ret > 0 else ("negative" if pd.notna(daily_ret) and daily_ret < 0 else "neutral")},
+            {"label": "Cumulative Return", "value": _fmt_pct(cum_ret), "sub": "Selected period", "tone": "positive" if pd.notna(cum_ret) and cum_ret > 0 else ("negative" if pd.notna(cum_ret) and cum_ret < 0 else "neutral")},
+            {"label": "Volume", "value": f"{vol:,}", "sub": f"({lead}, latest)"},
         ]
     )
 
@@ -94,14 +79,8 @@ def render_dashboard(payload: dict[str, Any]) -> None:
         with h1:
             st.subheader(f"{lead} Price History")
         with h2:
-            mode = st.radio(
-                "Chart mode",
-                ["Candlestick", "Line"],
-                horizontal=True,
-                key="dash_mode",
-                label_visibility="collapsed",
-            )
-        st.plotly_chart(price_volume_chart(filtered[filtered["symbol"] == lead], lead, mode), use_container_width=True)
+            mode = st.radio("Chart mode", ["Candlestick", "Line"], horizontal=True, key="dash_mode", label_visibility="collapsed")
+        st.plotly_chart(price_volume_chart(lead_df, lead, mode), use_container_width=True)
 
     lcol, rcol = st.columns([1.25, 1.0])
     with lcol:
@@ -111,149 +90,139 @@ def render_dashboard(payload: dict[str, Any]) -> None:
     with rcol:
         with st.container(border=True):
             st.subheader("Asset Summary")
-            disp = summary[["Symbol", "Latest Close", "Daily Return", "Cumulative Return", "Volume", "Source"]].copy()
-            disp["Daily Return"] = disp["Daily Return"].map(_fmt_pct)
-            disp["Cumulative Return"] = disp["Cumulative Return"].map(_fmt_pct)
-            disp["Volume"] = disp["Volume"].map(lambda v: f"{v:,}")
-            st.dataframe(disp, use_container_width=True, hide_index=True)
-            render_csv_export(summary, "marketflow_asset_summary.csv")
+            rows = []
+            for sym in assets:
+                grp = filtered[filtered["symbol"] == sym].sort_values("date")
+                if grp.empty:
+                    continue
+                lc = float(grp["close"].iloc[-1])
+                fc = float(grp["close"].iloc[0])
+                rows.append(
+                    {
+                        "Symbol": sym,
+                        "Latest Close": round(lc, 2),
+                        "Daily Return": float(grp["daily_return"].iloc[-1]) if "daily_return" in grp.columns else float("nan"),
+                        "Cumulative Return": (lc / fc - 1.0) if fc else float("nan"),
+                        "Volume": int(grp["volume"].iloc[-1]),
+                        "Source": source_label,
+                    }
+                )
+            summary = pd.DataFrame(rows)
+            if not summary.empty:
+                disp = summary.copy()
+                disp["Daily Return"] = disp["Daily Return"].map(_fmt_pct)
+                disp["Cumulative Return"] = disp["Cumulative Return"].map(_fmt_pct)
+                disp["Volume"] = disp["Volume"].map(lambda v: f"{v:,}")
+                st.dataframe(disp, use_container_width=True, hide_index=True)
+                render_csv_export(summary, "marketflow_asset_summary.csv")
 
 
-def render_analytics(payload: dict[str, Any]) -> None:
-    df: pd.DataFrame = payload["df"]
-    data_mode: str = payload["mode"]
-    source_label: str = payload["source_label"]
-    is_sample: bool = payload["is_sample"]
+def render_analytics(bundle: dict[str, Any]) -> None:
+    df: pd.DataFrame = bundle["df"]
+    source_label: str = bundle["source_label"]
+    is_sample: bool = bundle["is_sample"]
 
     st.markdown(f"# Financial & Risk Analytics {source_badge(source_label, is_sample)}", unsafe_allow_html=True)
-    st.caption(f"Mode: {data_mode} | Return, risk, correlation, and benchmark analysis")
-
     assets, start_d, end_d = render_multi_asset_filters(df, DEFAULT_SYMBOLS, state_key="analytics_filters")
     if not assets:
-        st.warning("Select at least one asset to display analytics.")
+        st.warning("Select at least one asset.")
         return
 
-    date_slice = df[(df["date"].dt.date >= start_d) & (df["date"].dt.date <= end_d)]
-    filtered = date_slice[date_slice["symbol"].isin(assets)]
-    if filtered.empty:
-        st.warning("No observations found for the selected assets and date range.")
+    analytics = get_filtered_analytics(
+        df,
+        assets,
+        start_d,
+        end_d,
+        benchmark=DEFAULT_BENCHMARK,
+        risk_free_rate=DEFAULT_RISK_FREE_RATE,
+    )
+    if not analytics:
+        st.warning("Insufficient observations for analytics in the selected range.")
         return
+
+    calc_df: pd.DataFrame = analytics["market_data"]
+    filtered = calc_df[calc_df["symbol"].isin(assets)]
+    risk_df: pd.DataFrame = analytics.get("risk_summary", pd.DataFrame())
+    corr_df: pd.DataFrame = analytics.get("correlation_matrix", pd.DataFrame())
 
     lead = assets[0]
-    risk_df = compute_risk_metrics(filtered, risk_free_rate=0.043)
-    matched = risk_df[risk_df["symbol"] == lead] if not risk_df.empty else pd.DataFrame()
-    if matched.empty:
-        st.warning("Insufficient data to calculate risk metrics.")
-        return
-    mrow = matched.iloc[0]
-
-    sharpe_val = mrow["sharpe_ratio"]
-    sharpe_tone = "positive" if pd.notna(sharpe_val) and sharpe_val > 0 else ("negative" if pd.notna(sharpe_val) and sharpe_val < 0 else "neutral")
+    mrow = risk_df[risk_df["symbol"] == lead].iloc[0] if not risk_df.empty and (risk_df["symbol"] == lead).any() else None
+    sharpe = float(mrow["sharpe_ratio"]) if mrow is not None and "sharpe_ratio" in mrow else float("nan")
+    max_dd = float(mrow["max_drawdown"]) if mrow is not None and "max_drawdown" in mrow else float("nan")
+    var_val = float(mrow["historical_var"]) if mrow is not None and "historical_var" in mrow else float("nan")
 
     render_kpi_row(
         [
-            {"label": f"Sharpe Ratio ({lead})", "value": _fmt_num(sharpe_val), "sub": "Annualized (rf = 4.3%)", "tone": sharpe_tone},
-            {
-                "label": f"Max Drawdown ({lead})",
-                "value": "N/A" if pd.isna(mrow["max_drawdown"]) else f"{mrow['max_drawdown']*100:.2f}%",
-                "sub": "Selected period",
-                "tone": "negative" if pd.notna(mrow["max_drawdown"]) else "neutral",
-            },
-            {
-                "label": f"Historical VaR 95% ({lead})",
-                "value": "N/A" if pd.isna(mrow["historical_var"]) else f"{mrow['historical_var']*100:.2f}%",
-                "sub": "1-day loss magnitude",
-                "tone": "negative" if pd.notna(mrow["historical_var"]) else "neutral",
-            },
+            {"label": f"Sharpe Ratio ({lead})", "value": _fmt_num(sharpe), "tone": "positive" if pd.notna(sharpe) and sharpe > 0 else ("negative" if pd.notna(sharpe) and sharpe < 0 else "neutral")},
+            {"label": f"Max Drawdown ({lead})", "value": "N/A" if pd.isna(max_dd) else f"{max_dd * 100:.2f}%", "tone": "negative" if pd.notna(max_dd) else "neutral"},
+            {"label": f"Historical VaR ({lead})", "value": "N/A" if pd.isna(var_val) else f"{var_val * 100:.2f}%", "tone": "negative" if pd.notna(var_val) else "neutral"},
         ]
     )
-
-    r1, r2 = st.columns(2)
-    with r1:
-        with st.container(border=True):
-            st.subheader(f"Moving Averages ({lead})")
-            st.plotly_chart(moving_averages_chart(filtered, lead), use_container_width=True)
-    with r2:
-        with st.container(border=True):
-            st.subheader(f"Annualized Rolling Volatility ({lead})")
-            st.plotly_chart(rolling_volatility_chart(filtered, lead, annualized=True), use_container_width=True)
 
     c1, c2 = st.columns(2)
     with c1:
         with st.container(border=True):
-            st.subheader("Correlation Heatmap (Daily Returns)")
-            corr = compute_correlation(filtered)
-            if corr.empty:
-                st.info("Not enough assets or rows for correlation matrix.")
-            else:
-                st.plotly_chart(correlation_heatmap_chart(corr), use_container_width=True)
+            st.subheader(f"Moving Averages ({lead})")
+            st.plotly_chart(moving_averages_chart(filtered, lead), use_container_width=True)
     with c2:
         with st.container(border=True):
-            st.subheader(f"Benchmark Comparison ({lead} vs SPY)")
-            bench_df = compute_benchmark_curve(date_slice, lead, benchmark="SPY")
-            if bench_df.empty:
-                st.info("SPY benchmark data is not available for this period.")
-            else:
-                st.plotly_chart(benchmark_comparison_chart(bench_df, lead, "SPY"), use_container_width=True)
+            st.subheader(f"Annualized Rolling Volatility ({lead})")
+            st.plotly_chart(rolling_volatility_chart(filtered, lead, annualized=True), use_container_width=True)
 
-    d1, d2 = st.columns(2)
-    with d1:
+    c3, c4 = st.columns(2)
+    with c3:
+        with st.container(border=True):
+            st.subheader("Correlation Matrix")
+            if not corr_df.empty:
+                st.plotly_chart(correlation_heatmap_chart(corr_df), use_container_width=True)
+            else:
+                st.info("Correlation matrix is unavailable.")
+    with c4:
+        with st.container(border=True):
+            st.subheader(f"Benchmark Comparison ({lead} vs {DEFAULT_BENCHMARK})")
+            st.plotly_chart(benchmark_comparison_chart(calc_df, lead, DEFAULT_BENCHMARK), use_container_width=True)
+
+    c5, c6 = st.columns(2)
+    with c5:
         with st.container(border=True):
             st.subheader(f"Drawdown ({lead})")
             st.plotly_chart(drawdown_chart(filtered, lead), use_container_width=True)
-    with d2:
+    with c6:
         with st.container(border=True):
             st.subheader("Risk Summary")
-            disp = risk_df.copy()
-            disp["sharpe_ratio"] = disp["sharpe_ratio"].map(_fmt_num)
-            disp["max_drawdown"] = disp["max_drawdown"].map(lambda v: "N/A" if pd.isna(v) else f"{v*100:.2f}%")
-            disp["historical_var"] = disp["historical_var"].map(lambda v: "N/A" if pd.isna(v) else f"{v*100:.2f}%")
-            disp = disp.rename(
-                columns={
-                    "symbol": "Asset",
-                    "sharpe_ratio": "Sharpe Ratio",
-                    "max_drawdown": "Max Drawdown",
-                    "historical_var": "Historical VaR",
-                }
-            )
-            st.dataframe(disp, use_container_width=True, hide_index=True)
-            render_csv_export(risk_df, "marketflow_risk_summary.csv")
+            if not risk_df.empty:
+                disp = risk_df.copy()
+                for col in ("max_drawdown", "historical_var"):
+                    if col in disp.columns:
+                        disp[col] = disp[col].map(lambda v: "N/A" if pd.isna(v) else f"{float(v) * 100:.2f}%")
+                if "sharpe_ratio" in disp.columns:
+                    disp["sharpe_ratio"] = disp["sharpe_ratio"].map(_fmt_num)
+                st.dataframe(disp, use_container_width=True, hide_index=True)
+                render_csv_export(risk_df, "marketflow_risk_summary.csv")
 
 
-def render_anomalies(payload: dict[str, Any]) -> None:
-    df: pd.DataFrame = payload["df"]
-    data_mode: str = payload["mode"]
-    source_label: str = payload["source_label"]
-    is_sample: bool = payload["is_sample"]
+def render_anomalies(bundle: dict[str, Any]) -> None:
+    df: pd.DataFrame = bundle["df"]
+    source_label: str = bundle["source_label"]
+    is_sample: bool = bundle["is_sample"]
 
     st.markdown(f"# Anomaly Detection {source_badge(source_label, is_sample)}", unsafe_allow_html=True)
-    st.caption(f"Mode: {data_mode} | Rolling Z-Score outlier detection (stub until G8)")
-
     sym, start_d, end_d, anom_type, window, thresh = render_anomaly_filters(df)
-    scored, events = detect_anomalies_stub(
-        full_df=df,
-        symbol=sym,
-        start_date=start_d,
-        end_date=end_d,
-        anomaly_type=anom_type,
-        window=window,
-        threshold=thresh,
-    )
+    scored, events, summary_df = run_anomalies_from_backend(df, sym, start_d, end_d, anom_type, window, thresh)
     if scored.empty:
-        st.warning("No observations found for anomaly detection.")
+        st.warning("No observations for anomaly detection.")
         return
 
-    valid_count = int(scored["z_score"].notna().sum())
-    anom_count = int(len(events))
-    rate = (anom_count / valid_count * 100.0) if valid_count > 0 else float("nan")
-    latest_event = events["date"].iloc[-1].strftime("%b %d, %Y") if anom_count > 0 else "None"
+    valid_n = int(scored["active_zscore"].notna().sum())
+    anom_n = int(len(events))
+    rate = (anom_n / valid_n * 100.0) if valid_n else float("nan")
 
     render_kpi_row(
         [
-            {"label": "Detected Anomalies", "value": str(anom_count), "sub": f"({sym}, {anom_type})", "tone": "negative" if anom_count else "neutral"},
-            {"label": "Threshold", "value": f"|z| >= {thresh:.1f}", "sub": f"Window: {window} days"},
-            {"label": "Latest Event", "value": latest_event, "sub": f"Valid obs: {valid_count}"},
-            {"label": "Anomaly Rate", "value": "N/A" if pd.isna(rate) else f"{rate:.2f}%", "sub": f"({anom_count} / {valid_count})"},
+            {"label": "Detected Anomalies", "value": str(anom_n), "tone": "negative" if anom_n else "neutral"},
+            {"label": "Threshold", "value": f"|z| >= {thresh:.1f}", "sub": f"Window: {window}"},
+            {"label": "Anomaly Rate", "value": "N/A" if pd.isna(rate) else f"{rate:.2f}%", "sub": f"{anom_n} / {valid_n}"},
+            {"label": "Summary Rows", "value": str(len(summary_df)), "sub": "Backend summary"},
         ]
     )
 
@@ -264,77 +233,76 @@ def render_anomalies(payload: dict[str, Any]) -> None:
     lcol, rcol = st.columns([1.15, 1.0])
     with lcol:
         with st.container(border=True):
-            st.subheader(f"Anomaly Events ({sym})")
+            st.subheader("Events")
             if events.empty:
-                st.info("No anomalies detected for the selected parameters.")
+                st.info("No anomalies detected.")
             else:
-                tbl = pd.DataFrame(
-                    {
-                        "Date": events["date"].dt.strftime("%b %d, %Y"),
-                        "Close": events["close"].map(lambda v: f"{v:.2f}"),
-                        "Volume": events["volume"].map(lambda v: f"{int(v):,}"),
-                        "Z-Score": events["z_score"].map(lambda v: f"{v:+.2f}"),
-                        "Event": events["Event"],
-                    }
-                )
-                st.dataframe(tbl, use_container_width=True, hide_index=True)
-                render_csv_export(events[["date", "close", "volume", "z_score", "Event"]], f"anomalies_{sym.lower()}.csv")
+                cols = [c for c in ("date", "close", "volume", "active_zscore", "Event") if c in events.columns]
+                st.dataframe(events[cols], use_container_width=True, hide_index=True)
+                render_csv_export(events[cols], f"anomalies_{sym.lower()}.csv")
     with rcol:
         with st.container(border=True):
-            st.subheader(f"{anom_type} Z-Score")
+            st.subheader("Z-Score")
             st.plotly_chart(zscore_chart(scored, thresh), use_container_width=True)
 
 
-def render_data_etl(payload: dict[str, Any]) -> None:
-    df: pd.DataFrame = payload["df"]
-    data_mode: str = payload["mode"]
-    source_label: str = payload["source_label"]
-    is_sample: bool = payload["is_sample"]
-    quality_report: dict[str, Any] | None = payload.get("quality_report")
+def render_data_etl(bundle: dict[str, Any]) -> None:
+    meta: dict[str, Any] = bundle.get("metadata", {})
+    source_label: str = bundle["source_label"]
+    is_sample: bool = bundle["is_sample"]
 
     st.markdown(f"# Data & ETL {source_badge(source_label, is_sample)}", unsafe_allow_html=True)
-    st.caption("Pipeline execution, PostgreSQL status, and latest data quality report")
-
     if st.button("Run ETL Pipeline", type="primary"):
-        trigger_online_etl_refresh()
+        st.session_state["mf_force_etl"] = True
         st.rerun()
 
     db_status = get_postgres_status()
-    last_date = df["date"].max().strftime("%b %d, %Y") if not df.empty else "N/A"
+    exec_time = meta.get("execution_time")
+    exec_str = "N/A" if exec_time is None or pd.isna(exec_time) else f"{float(exec_time):.3f}s"
 
     render_kpi_row(
         [
-            {
-                "label": "PostgreSQL Status",
-                "value": db_status,
-                "sub": "Connection check",
-                "tone": "positive" if db_status == "Connected" else ("negative" if db_status == "Unavailable" else "neutral"),
-            },
-            {"label": "Active Mode", "value": data_mode, "sub": source_label},
-            {"label": "Latest Trading Date", "value": last_date, "sub": "Active dataset"},
-            {"label": "Total Rows", "value": f"{len(df):,}", "sub": "Active dataset"},
+            {"label": "Mode", "value": str(meta.get("mode", "N/A"))},
+            {"label": "Data Source", "value": str(meta.get("source", "N/A"))},
+            {"label": "PostgreSQL Status", "value": db_status},
+            {"label": "Records Loaded", "value": f"{int(meta.get('records', 0)):,}"},
+        ]
+    )
+    render_kpi_row(
+        [
+            {"label": "Execution Time", "value": exec_str},
+            {"label": "Requested Period", "value": str(meta.get("period", "N/A"))},
+            {"label": "Data Interval", "value": str(meta.get("interval", "N/A"))},
+            {"label": "Available Assets", "value": str(len(meta.get("received_symbols", [])))},
         ]
     )
 
-    if data_mode == "Online" and isinstance(quality_report, dict) and quality_report:
+    st.write(
+        {
+            "Requested Assets": meta.get("requested_symbols", []),
+            "Available Assets": meta.get("received_symbols", []),
+            "Missing Assets": meta.get("missing_symbols", []),
+        }
+    )
+
+    qr = meta.get("quality_report")
+    if str(meta.get("mode", "")).lower() == "online" and isinstance(qr, dict) and qr:
         with st.container(border=True):
-            st.subheader("Data Quality Report (Latest Run)")
+            st.subheader("Data Quality Report")
             render_kpi_row(
                 [
-                    {"label": "Total Records", "value": f"{int(quality_report.get('total_records', 0)):,}"},
-                    {"label": "Valid Records", "value": f"{int(quality_report.get('valid_records', 0)):,}", "tone": "positive"},
-                    {"label": "Rejected Records", "value": f"{int(quality_report.get('rejected_records', 0)):,}", "tone": "negative" if quality_report.get("rejected_records", 0) else "neutral"},
-                    {"label": "Quality Score", "value": f"{float(quality_report.get('quality_score', 0.0)):.2f}%"},
+                    {"label": "Total Records", "value": f"{int(qr.get('total_records', 0)):,}"},
+                    {"label": "Valid Records", "value": f"{int(qr.get('valid_records', 0)):,}"},
+                    {"label": "Rejected Records", "value": f"{int(qr.get('rejected_records', 0)):,}"},
+                    {"label": "Quality Score", "value": f"{float(qr.get('quality_score', 0.0)):.2f}%"},
                 ]
             )
             render_kpi_row(
                 [
-                    {"label": "Missing Values", "value": f"{int(quality_report.get('missing_values', 0)):,}"},
-                    {"label": "Invalid OHLCV", "value": f"{int(quality_report.get('invalid_ohlcv', 0)):,}"},
-                    {"label": "Duplicate Records", "value": f"{int(quality_report.get('duplicate_records', 0)):,}"},
+                    {"label": "Missing Values", "value": f"{int(qr.get('missing_values', 0)):,}"},
+                    {"label": "Invalid OHLCV", "value": f"{int(qr.get('invalid_ohlcv', 0)):,}"},
+                    {"label": "Duplicate Records", "value": f"{int(qr.get('duplicate_records', 0)):,}"},
                 ]
             )
     else:
-        st.info(
-            "Run history is unavailable in backend. In Offline or Sample Data mode, no synthetic quality report is shown."
-        )
+        st.info("Quality report is N/A outside Online ETL mode; no synthetic run history is displayed.")

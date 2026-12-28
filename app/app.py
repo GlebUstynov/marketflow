@@ -5,11 +5,14 @@ import sys
 
 import streamlit as st
 
-ROOT_DIR = Path(__file__).resolve().parent.parent
-if str(ROOT_DIR) not in sys.path:
-    sys.path.insert(0, str(ROOT_DIR))
+ROOT_DIR = str(Path(__file__).resolve().parent.parent)
 
-from app.data_adapter import load_market_data
+if ROOT_DIR in sys.path:
+    sys.path.remove(ROOT_DIR)
+
+sys.path.insert(0, ROOT_DIR)
+
+from app.data_adapter import DEFAULT_SYMBOLS, load_pipeline_session
 from app.pages_views import (
     render_analytics,
     render_anomalies,
@@ -29,7 +32,6 @@ apply_theme()
 
 with st.sidebar:
     st.markdown('<div class="brand-title">MarketFlow</div>', unsafe_allow_html=True)
-    st.markdown('<div class="brand-sub">Student FinTech Analytics</div>', unsafe_allow_html=True)
     nav_section = st.radio(
         "Navigation",
         ["Dashboard", "Analytics", "Anomalies", "Data & ETL"],
@@ -38,34 +40,31 @@ with st.sidebar:
         label_visibility="collapsed",
     )
 
-try:
-    payload = load_market_data()
-except Exception as exc:
-    st.error(f"Failed to load market data: {exc}")
+force_etl = bool(st.session_state.pop("mf_force_etl", False))
+bundle = load_pipeline_session(symbols=DEFAULT_SYMBOLS, period="5y", interval="1d", force_etl=force_etl)
+
+df = bundle.get("df")
+if df is None or df.empty:
+    st.warning("Market dataset is empty. Trigger ETL in Data & ETL or verify storage.")
     st.stop()
 
-data_all = payload.get("df")
-if data_all is None or data_all.empty:
-    st.warning("Market dataset is empty. Check backend pipeline, PostgreSQL, or CSV storage.")
+if "symbol" not in df.columns or df["symbol"].dropna().empty:
+    st.warning("No symbols available in the loaded dataset.")
     st.stop()
 
-if "symbol" not in data_all.columns or data_all["symbol"].dropna().empty:
-    st.warning("No available assets found in the loaded dataset.")
-    st.stop()
+if bundle.get("error"):
+    st.warning(f"Backend pipeline warning: {bundle['error']}")
 
-if payload.get("error"):
-    st.warning(f"ETL fallback triggered: {payload['error']}")
-
-if payload.get("is_sample"):
-    st.info("Running in Sample Data mode because live ETL, PostgreSQL, and processed CSV are unavailable.")
-elif payload.get("mode") == "Offline":
-    st.caption(f"Offline Mode active — loaded from {payload.get('source_label')}.")
+if bundle.get("is_sample"):
+    st.info("Demonstration mode: Sample Data is active and is not persisted to storage.")
+elif str(bundle.get("metadata", {}).get("mode", "")).lower() == "offline":
+    st.caption(f"Offline Mode — {bundle.get('source_label')}")
 
 if nav_section == "Dashboard":
-    render_dashboard(payload)
+    render_dashboard(bundle)
 elif nav_section == "Analytics":
-    render_analytics(payload)
+    render_analytics(bundle)
 elif nav_section == "Anomalies":
-    render_anomalies(payload)
+    render_anomalies(bundle)
 elif nav_section == "Data & ETL":
-    render_data_etl(payload)
+    render_data_etl(bundle)

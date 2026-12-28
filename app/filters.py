@@ -11,19 +11,26 @@ def render_multi_asset_filters(
     default_symbols: list[str],
     state_key: str = "mf_filters",
 ) -> tuple[list[str], date, date]:
-    available_symbols = sorted(df["symbol"].dropna().unique().tolist())
+    available = sorted(df["symbol"].dropna().unique().tolist())
     min_d = df["date"].min().date()
     max_d = df["date"].max().date()
 
-    if not available_symbols:
+    if not available:
         return [], min_d, max_d
 
-    if state_key not in st.session_state:
-        defaults = [s for s in default_symbols if s in available_symbols] or available_symbols[:3]
+    bounds_key = f"{state_key}_bounds"
+    dates_key = f"{state_key}_dates"
+    assets_key = f"{state_key}_assets"
+
+    if state_key not in st.session_state or st.session_state.get(bounds_key) != (min_d, max_d):
+        defaults = [s for s in default_symbols if s in available] or available[:3]
         st.session_state[state_key] = (defaults, min_d, max_d)
+        st.session_state[bounds_key] = (min_d, max_d)
+        st.session_state[dates_key] = (min_d, max_d)
+        st.session_state[assets_key] = defaults
 
     cur_assets, cur_start, cur_end = st.session_state[state_key]
-    cur_assets = [s for s in cur_assets if s in available_symbols]
+    cur_assets = [s for s in cur_assets if s in available]
     cur_start = max(min_d, min(cur_start, max_d))
     cur_end = max(cur_start, min(cur_end, max_d))
 
@@ -31,9 +38,9 @@ def render_multi_asset_filters(
     with c1:
         selected = st.multiselect(
             "Asset(s)",
-            options=available_symbols,
+            options=available,
             default=cur_assets,
-            key=f"{state_key}_assets",
+            key=assets_key,
         )
     with c2:
         picked = st.date_input(
@@ -41,7 +48,7 @@ def render_multi_asset_filters(
             value=(cur_start, cur_end),
             min_value=min_d,
             max_value=max_d,
-            key=f"{state_key}_dates",
+            key=dates_key,
         )
     with c3:
         st.markdown("<div style='height: 28px;'></div>", unsafe_allow_html=True)
@@ -56,7 +63,7 @@ def render_multi_asset_filters(
                 st.session_state[state_key] = (selected, bounded, bounded)
 
     saved_assets, saved_start, saved_end = st.session_state[state_key]
-    saved_assets = [s for s in saved_assets if s in available_symbols]
+    saved_assets = [s for s in saved_assets if s in available]
     saved_start = max(min_d, min(saved_start, max_d))
     saved_end = max(saved_start, min(saved_end, max_d))
     return saved_assets, saved_start, saved_end
@@ -70,8 +77,12 @@ def render_anomaly_filters(
     min_d = df["date"].min().date()
     max_d = df["date"].max().date()
 
-    if state_key not in st.session_state:
+    bounds_key = f"{state_key}_bounds"
+    dates_key = f"{state_key}_dates"
+    if state_key not in st.session_state or st.session_state.get(bounds_key) != (min_d, max_d):
         st.session_state[state_key] = (symbols[0], min_d, max_d, "Return", 20, 3.0)
+        st.session_state[bounds_key] = (min_d, max_d)
+        st.session_state[dates_key] = (min_d, max_d)
 
     cur_sym, cur_start, cur_end, cur_type, cur_win, cur_thresh = st.session_state[state_key]
     if cur_sym not in symbols:
@@ -88,7 +99,7 @@ def render_anomaly_filters(
             value=(cur_start, cur_end),
             min_value=min_d,
             max_value=max_d,
-            key=f"{state_key}_dates",
+            key=dates_key,
         )
     with c3:
         anom_type = st.selectbox(

@@ -1,72 +1,77 @@
 from __future__ import annotations
 
 import os
-from pathlib import Path
 from typing import Any
 
 import numpy as np
 import pandas as pd
 import streamlit as st
 
-from backend.analytics.financial import (
-    calculate_annualized_volatility,
-    calculate_benchmark_comparison,
-    calculate_correlation_matrix,
-    calculate_cumulative_returns,
-    calculate_daily_returns,
-    calculate_moving_averages,
-    calculate_rolling_volatility,
+from backend.analytics.anomalies import (
+    calculate_anomaly_summary,
+    detect_return_anomalies,
+    detect_volume_anomalies,
 )
-from backend.analytics.risk import calculate_risk_summary
 from backend.database.connection import get_engine
-from backend.database.csv_storage import load_processed_data
-from backend.database.postgres_storage import load_market_data as load_pg_market_data
-from backend.pipeline import MarketDataPipeline
-from backend.processing.normalization import REQUIRED_COLUMNS, validate_market_data_with_report
+from backend.pipeline import run_pipeline_with_metadata
+from backend.service import build_analytics
 
-ROOT_DIR = Path(__file__).resolve().parent.parent
-PROCESSED_CSV = ROOT_DIR / "data" / "processed" / "market_data.csv"
-DEFAULT_SYMBOLS = ["AAPL", "NVDA", "SPY"]
+DEFAULT_SYMBOLS = ["AAPL", "AMD", "MSFT", "NVDA", "SPY", "TSLA"]
+DEFAULT_BENCHMARK = "SPY"
+DEFAULT_RISK_FREE_RATE = 0.0
+DEFAULT_TRADING_DAYS = 252
+DEFAULT_CONFIDENCE_LEVEL = 0.95
+REQUIRED_CORE_COLUMNS = {"date", "symbol", "open", "high", "low", "close", "volume"}
+
+BUNDLE_KEY = "mf_pipeline_bundle"
+ANALYTICS_KEY = "mf_analytics_bundle"
 
 
-def _to_datetime_frame(df: pd.DataFrame) -> pd.DataFrame:
+def normalize_market_frame(df: pd.DataFrame) -> pd.DataFrame:
+    if df is None or df.empty:
+        return pd.DataFrame()
     out = df.copy()
     if "date" in out.columns:
-        out["date"] = pd.to_datetime(out["date"], errors="coerce")
+        out["date"] = pd.to_datetime(out["date"], errors="coerce").dt.tz_localize(None).dt.normalize()
     if "symbol" in out.columns:
         out["symbol"] = out["symbol"].astype(str).str.strip().str.upper()
-    out = out.dropna(subset=[c for c in ("date", "symbol") if c in out.columns])
+    subset = [c for c in ("date", "symbol") if c in out.columns]
+    if subset:
+        out = out.dropna(subset=subset)
     if {"symbol", "date"}.issubset(out.columns):
-        out = out.sort_values(["symbol", "date"])
+        out = out.drop_duplicates(subset=["symbol", "date"], keep="last").sort_values(["symbol", "date"])
     return out.reset_index(drop=True)
 
 
-def generate_sample_data(symbols: list[str] | None = None, periods: int = 260) -> pd.DataFrame:
-    target = [s.upper() for s in (symbols or DEFAULT_SYMBOLS)]
+
+def _generate_sample_data(symbols: list[str], periods: int = 260) -> pd.DataFrame:
     periods = max(int(periods), 2)
     rng = np.random.default_rng(42)
-    dates = pd.bdate_range(end=pd.Timestamp("2024-12-31"), periods=periods)
-
-    bases = {"AAPL": 190.0, "NVDA": 125.0, "SPY": 480.0}
-    vols = {"AAPL": 52_000_000, "NVDA": 240_000_000, "SPY": 65_000_000}
+    dates = pd.bdate_range(end=pd.Timestamp("2026-12-23"), periods=periods)
+    bases = {
+        "AAPL": 190.0,
+        "AMD": 150.0,
+        "MSFT": 420.0,
+        "NVDA": 125.0,
+        "SPY": 520.0,
+        "TSLA": 240.0,
+    }
     spike_pairs = [(48, -0.052), (82, 0.056), (145, -0.061), (210, 0.049), (244, -0.055)]
 
     frames: list[pd.DataFrame] = []
-    for sym in target:
+    for sym in symbols:
         start = bases.get(sym, 150.0)
-        rets = rng.normal(0.0011, 0.015, size=periods)
+        rets = rng.normal(0.0008, 0.016, size=periods)
         for idx, val in spike_pairs:
             if idx < periods:
                 rets[idx] = val
-
         close = start * np.cumprod(1.0 + rets)
         open_p = np.roll(close, 1)
         open_p[0] = start
         spread = np.abs(rng.normal(0.008, 0.005, size=periods))
         high = np.maximum(open_p, close) * (1.0 + spread)
         low = np.minimum(open_p, close) * (1.0 - spread)
-        volume = (vols.get(sym, 30_000_000) * rng.uniform(0.6, 1.6, size=periods)).astype(np.int64)
-
+        volume = (35_000_000 * rng.uniform(0.6, 1.6, size=periods)).astype(np.int64)
         frames.append(
             pd.DataFrame(
                 {
@@ -80,193 +85,225 @@ def generate_sample_data(symbols: list[str] | None = None, periods: int = 260) -
                 }
             )
         )
-    return _to_datetime_frame(pd.concat(frames, ignore_index=True))
+    return normalize_market_frame(pd.concat(frames, ignore_index=True))
 
 
-def enrich_with_backend_analytics(df: pd.DataFrame, benchmark: str = "SPY") -> pd.DataFrame:
-    norm = _to_datetime_frame(df)
-    if norm.empty:
-        return norm
-
-    enriched = calculate_daily_returns(norm)
-    enriched = calculate_cumulative_returns(enriched)
-    enriched = calculate_moving_averages(enriched, windows=(20, 50, 200))
-    enriched = calculate_rolling_volatility(enriched, window=20)
-    enriched = calculate_annualized_volatility(enriched, trading_days=252)
-    if benchmark in set(enriched["symbol"].unique()):
-        enriched = calculate_benchmark_comparison(enriched, benchmark=benchmark)
-    return _to_datetime_frame(enriched)
-
-
-def _load_offline_storage() -> tuple[pd.DataFrame, str]:
-    if os.environ.get("MARKETFLOW_DB_PASSWORD"):
-        try:
-            pg_df = load_pg_market_data()
-            if isinstance(pg_df, pd.DataFrame) and not pg_df.empty:
-                valid_df, _ = validate_market_data_with_report(_to_datetime_frame(pg_df))
-                if not valid_df.empty:
-                    return valid_df, "PostgreSQL Cache"
-        except Exception:
-            pass
-
-    csv_df = load_processed_data(str(PROCESSED_CSV))
-    if isinstance(csv_df, pd.DataFrame) and not csv_df.empty:
-        valid_df, _ = validate_market_data_with_report(_to_datetime_frame(csv_df))
-        if not valid_df.empty:
-            return valid_df, "CSV Fallback"
-
-    return pd.DataFrame(columns=REQUIRED_COLUMNS), "Unavailable"
+def _build_analytics_safe(
+    data: pd.DataFrame,
+    benchmark: str = DEFAULT_BENCHMARK,
+    risk_free_rate: float = DEFAULT_RISK_FREE_RATE,
+    anomaly_window: int = 20,
+    anomaly_threshold: float = 3.0,
+) -> dict[str, Any]:
+    norm = normalize_market_frame(data)
+    if norm.empty or not REQUIRED_CORE_COLUMNS.issubset(norm.columns):
+        return {}
+    try:
+        result = build_analytics(
+            norm,
+            benchmark=benchmark,
+            risk_free_rate=risk_free_rate,
+            trading_days=DEFAULT_TRADING_DAYS,
+            confidence_level=DEFAULT_CONFIDENCE_LEVEL,
+            anomaly_window=anomaly_window,
+            anomaly_threshold=anomaly_threshold,
+        )
+    except KeyError:
+        return {}
+    result["market_data"] = normalize_market_frame(result.get("market_data", norm))
+    return result
 
 
-@st.cache_data(show_spinner=False)
-def _load_market_data_cached(cache_nonce: int, run_online_etl: bool) -> dict[str, Any]:
-    _ = cache_nonce
-    quality_report: dict[str, int | float] | None = None
-    etl_error: str | None = None
 
-    if run_online_etl:
-        try:
-            pipeline = MarketDataPipeline(symbols=DEFAULT_SYMBOLS, period="5y", interval="1d")
-            raw_df = pipeline.run()
-            quality_report = pipeline.quality_report or None
-            if isinstance(raw_df, pd.DataFrame) and not raw_df.empty:
-                valid_df, rep = validate_market_data_with_report(_to_datetime_frame(raw_df))
-                quality_report = quality_report or rep
-                if not valid_df.empty:
-                    return {
-                        "df": enrich_with_backend_analytics(valid_df),
-                        "mode": "Online",
-                        "source_label": "Yahoo Finance (ETL)",
-                        "is_sample": False,
-                        "quality_report": quality_report,
-                        "error": None,
-                    }
-        except Exception as exc:
-            etl_error = str(exc)
+def load_pipeline_session(
+    symbols: list[str] | None = None,
+    period: str = "5y",
+    interval: str = "1d",
+    force_etl: bool = False,
+) -> dict[str, Any]:
+    if not force_etl and BUNDLE_KEY in st.session_state:
+        return st.session_state[BUNDLE_KEY]
 
-    offline_df, storage_label = _load_offline_storage()
-    if not offline_df.empty:
-        return {
-            "df": enrich_with_backend_analytics(offline_df),
-            "mode": "Offline",
-            "source_label": storage_label,
-            "is_sample": False,
-            "quality_report": None,
-            "error": etl_error,
-        }
-
-    sample_df = generate_sample_data(DEFAULT_SYMBOLS)
-    return {
-        "df": enrich_with_backend_analytics(sample_df),
-        "mode": "Sample Data",
-        "source_label": "Sample Data",
-        "is_sample": True,
+    target = [s.strip().upper() for s in (symbols or DEFAULT_SYMBOLS)]
+    error_msg: str | None = None
+    is_sample = False
+    metadata: dict[str, Any] = {
+        "mode": "offline",
+        "source": "none",
+        "requested_symbols": target,
+        "received_symbols": [],
+        "missing_symbols": target,
+        "records": 0,
+        "period": period,
+        "interval": interval,
         "quality_report": None,
-        "error": etl_error,
+        "execution_time": None,
     }
 
+    try:
+        raw_df, raw_meta = run_pipeline_with_metadata(
+            symbols=target,
+            period=period,
+            interval=interval,
+        )
+        if isinstance(raw_meta, dict):
+            metadata.update(raw_meta)
+        market_df = normalize_market_frame(raw_df)
+    except Exception as exc:
+        error_msg = str(exc)
+        market_df = pd.DataFrame()
 
-def load_market_data() -> dict[str, Any]:
-    nonce = int(st.session_state.get("mf_data_nonce", 0))
-    run_online = bool(st.session_state.get("mf_run_online_etl", False))
-    payload = _load_market_data_cached(nonce, run_online)
-    if run_online:
-        st.session_state["mf_run_online_etl"] = False
-    return payload
+    if market_df.empty or not REQUIRED_CORE_COLUMNS.issubset(market_df.columns):
+        is_sample = True
+        market_df = _generate_sample_data(target)
+        metadata["mode"] = "sample"
+        metadata["source"] = "sample_data"
+        metadata["received_symbols"] = sorted(market_df["symbol"].unique().tolist())
+        metadata["missing_symbols"] = []
+        metadata["records"] = int(len(market_df))
+        metadata["quality_report"] = None
+
+    analytics = _build_analytics_safe(
+        market_df,
+        benchmark=DEFAULT_BENCHMARK,
+        risk_free_rate=DEFAULT_RISK_FREE_RATE,
+    )
+    enriched_df = analytics.get("market_data", market_df)
+    source_label = f"{metadata.get('mode', 'unknown')}:{metadata.get('source', 'unknown')}"
+
+    bundle = {
+        "df": enriched_df,
+        "analytics": analytics,
+        "metadata": metadata,
+        "source_label": source_label,
+        "is_sample": is_sample,
+        "error": error_msg,
+    }
+    st.session_state[BUNDLE_KEY] = bundle
+    st.session_state.pop(ANALYTICS_KEY, None)
+    return bundle
 
 
-def trigger_online_etl_refresh() -> None:
-    st.session_state["mf_run_online_etl"] = True
-    st.session_state["mf_data_nonce"] = int(st.session_state.get("mf_data_nonce", 0)) + 1
-    _load_market_data_cached.clear()
+def get_filtered_analytics(
+    full_df: pd.DataFrame,
+    assets: list[str],
+    start_date: Any,
+    end_date: Any,
+    benchmark: str = DEFAULT_BENCHMARK,
+    risk_free_rate: float = DEFAULT_RISK_FREE_RATE,
+) -> dict[str, Any]:
+    cache_sig = (
+        tuple(assets),
+        str(start_date),
+        str(end_date),
+        benchmark,
+        float(risk_free_rate),
+        int(len(full_df)),
+    )
+    cached = st.session_state.get(ANALYTICS_KEY)
+    if isinstance(cached, dict) and cached.get("sig") == cache_sig:
+        return cached.get("data", {})
 
+    norm = normalize_market_frame(full_df)
+    if norm.empty or not REQUIRED_CORE_COLUMNS.issubset(norm.columns):
+        return {}
 
-def compute_asset_summary(df: pd.DataFrame, source_label: str) -> pd.DataFrame:
-    norm = _to_datetime_frame(df)
-    rows: list[dict[str, Any]] = []
-    for sym, grp in norm.groupby("symbol", sort=True):
-        if grp.empty:
-            continue
-        last_close = float(grp["close"].iloc[-1])
-        first_close = float(grp["close"].iloc[0])
-        prev_close = float(grp["close"].iloc[-2]) if len(grp) >= 2 else np.nan
-        daily_ret = (last_close - prev_close) / prev_close if pd.notna(prev_close) and prev_close else np.nan
-        cum_ret = (last_close - first_close) / first_close if first_close else np.nan
-        delta_abs = last_close - prev_close if pd.notna(prev_close) else np.nan
-        rows.append(
+    date_slice = norm[(norm["date"].dt.date >= start_date) & (norm["date"].dt.date <= end_date)]
+    if date_slice.empty:
+        return {}
+
+    slice_symbols = set(date_slice["symbol"].unique())
+    calc_symbols = sorted(set(assets) | ({benchmark} if benchmark in slice_symbols else set()))
+    calc_df = date_slice[date_slice["symbol"].isin(calc_symbols)]
+    if calc_df.empty:
+        return {}
+
+    if benchmark in slice_symbols:
+        result = _build_analytics_safe(calc_df, benchmark=benchmark, risk_free_rate=risk_free_rate)
+        if result:
+            st.session_state[ANALYTICS_KEY] = {"sig": cache_sig, "data": result}
+            return result
+
+    enriched = calc_df.copy()
+    if "daily_return" not in enriched.columns:
+        enriched["daily_return"] = enriched.groupby("symbol")["close"].pct_change(fill_method=None)
+    if "cumulative_return" not in enriched.columns:
+        enriched["cumulative_return"] = (
+            enriched.groupby("symbol")["close"].transform(lambda s: s / float(s.iloc[0]) - 1.0 if float(s.iloc[0]) else np.nan)
+        )
+
+    asset_only = enriched[enriched["symbol"].isin(assets)]
+    pivot_ret = asset_only.pivot(index="date", columns="symbol", values="daily_return")
+    corr_matrix = pivot_ret.corr() if pivot_ret.shape[1] >= 2 else pd.DataFrame()
+
+    risk_rows: list[dict[str, Any]] = []
+    for sym, grp in asset_only.groupby("symbol", sort=True):
+        rets = grp["daily_return"].dropna()
+        peak = grp["close"].cummax()
+        dd = ((grp["close"] - peak) / peak.replace(0, np.nan)).min()
+        std_val = float(rets.std(ddof=1)) if len(rets) > 1 else np.nan
+        mean_val = float(rets.mean()) if not rets.empty else np.nan
+        rf_daily = risk_free_rate / DEFAULT_TRADING_DAYS
+        sharpe = (
+            ((mean_val - rf_daily) / std_val) * np.sqrt(DEFAULT_TRADING_DAYS)
+            if pd.notna(std_val) and std_val > 0
+            else np.nan
+        )
+        var_val = float(-np.quantile(rets, 1.0 - DEFAULT_CONFIDENCE_LEVEL)) if not rets.empty else np.nan
+        risk_rows.append(
             {
-                "Symbol": sym,
-                "Latest Close": round(last_close, 2),
-                "Daily Return": daily_ret,
-                "Cumulative Return": cum_ret,
-                "Volume": int(grp["volume"].iloc[-1]),
-                "Source": source_label,
-                "Last Date": grp["date"].iloc[-1].strftime("%b %d, %Y"),
-                "Delta Abs": delta_abs,
+                "symbol": sym,
+                "sharpe_ratio": sharpe,
+                "max_drawdown": float(dd) if pd.notna(dd) else np.nan,
+                "historical_var": var_val,
             }
         )
-    return pd.DataFrame(rows)
+
+    result = {
+        "market_data": enriched,
+        "risk_summary": pd.DataFrame(risk_rows),
+        "correlation_matrix": corr_matrix,
+        "anomaly_summary": pd.DataFrame(),
+        "benchmark_fallback": True,
+    }
+    st.session_state[ANALYTICS_KEY] = {"sig": cache_sig, "data": result}
+    return result
 
 
-def compute_risk_metrics(df: pd.DataFrame, risk_free_rate: float = 0.043) -> pd.DataFrame:
-    norm = _to_datetime_frame(df)
-    if "daily_return" not in norm.columns:
-        norm = calculate_daily_returns(norm)
-    return calculate_risk_summary(norm, risk_free_rate=risk_free_rate)
-
-
-def compute_correlation(df: pd.DataFrame) -> pd.DataFrame:
-    norm = _to_datetime_frame(df)
-    if "daily_return" not in norm.columns:
-        norm = calculate_daily_returns(norm)
-    return calculate_correlation_matrix(norm)
-
-
-def compute_benchmark_curve(full_df: pd.DataFrame, symbol: str, benchmark: str = "SPY") -> pd.DataFrame:
-    norm = _to_datetime_frame(full_df)
-    asset = norm[norm["symbol"] == symbol][["date", "close"]].rename(columns={"close": "asset_close"})
-    bench = norm[norm["symbol"] == benchmark][["date", "close"]].rename(columns={"close": "bench_close"})
-    if asset.empty or bench.empty:
-        return pd.DataFrame()
-    merged = pd.merge(asset, bench, on="date", how="inner").sort_values("date")
-    if merged.empty:
-        return pd.DataFrame()
-    merged["asset_cum_return"] = (merged["asset_close"] / float(merged["asset_close"].iloc[0])) - 1.0
-    merged["benchmark_cum_return"] = (merged["bench_close"] / float(merged["bench_close"].iloc[0])) - 1.0
-    return merged
-
-
-def detect_anomalies_stub(
+def run_anomalies_from_backend(
     full_df: pd.DataFrame,
     symbol: str,
     start_date: Any,
     end_date: Any,
-    anomaly_type: str = "Return",
-    window: int = 20,
-    threshold: float = 3.0,
-) -> tuple[pd.DataFrame, pd.DataFrame]:
-    norm = _to_datetime_frame(full_df)
-    sub = norm[norm["symbol"] == symbol].sort_values("date").copy()
+    anomaly_type: str,
+    window: int,
+    threshold: float,
+) -> tuple[pd.DataFrame, pd.DataFrame, pd.DataFrame]:
+    norm = normalize_market_frame(full_df)
+    sub = norm[norm["symbol"] == symbol].copy()
     if sub.empty:
-        return pd.DataFrame(), pd.DataFrame()
-    if "daily_return" not in sub.columns:
-        sub = calculate_daily_returns(sub)
+        return pd.DataFrame(), pd.DataFrame(), pd.DataFrame()
 
-    series = sub["volume"].astype(float) if anomaly_type == "Volume" else sub["daily_return"].astype(float)
-    roll_mean = series.rolling(int(window), min_periods=int(window)).mean().shift(1)
-    roll_std = series.rolling(int(window), min_periods=int(window)).std(ddof=1).shift(1)
-    sub["z_score"] = (series - roll_mean) / roll_std.replace(0, np.nan)
-    sub["is_anomaly"] = sub["z_score"].abs() >= float(threshold)
+    if anomaly_type == "Volume":
+        scored = detect_volume_anomalies(sub, window=int(window), threshold=float(threshold))
+        z_col, flag_col = "volume_zscore", "is_volume_anomaly"
+        pos_label, neg_label = "High volume spike", "Low volume drop"
+    else:
+        scored = detect_return_anomalies(sub, window=int(window), threshold=float(threshold))
+        z_col, flag_col = "return_zscore", "is_return_anomaly"
+        pos_label, neg_label = "Positive return outlier", "Negative return outlier"
 
-    sliced = sub[(sub["date"].dt.date >= start_date) & (sub["date"].dt.date <= end_date)].copy()
-    events = sliced[sliced["z_score"].notna() & sliced["is_anomaly"].fillna(False)].copy()
+    scored = normalize_market_frame(scored)
+    summary_df = calculate_anomaly_summary(scored)
+
+    sliced = scored[(scored["date"].dt.date >= start_date) & (scored["date"].dt.date <= end_date)].copy()
+    sliced["active_zscore"] = scored.loc[sliced.index, z_col] if z_col in scored.columns else np.nan
+    sliced["active_flag"] = scored.loc[sliced.index, flag_col].fillna(False) if flag_col in scored.columns else False
+
+    events = sliced[sliced["active_zscore"].notna() & sliced["active_flag"]].copy()
     if not events.empty:
-        events["Event"] = (
-            np.where(events["z_score"] > 0, "Unusually high volume", "Unusually low volume")
-            if anomaly_type == "Volume"
-            else np.where(events["z_score"] < 0, "Large negative return", "Large positive return")
-        )
-    return sliced, events
+        events["Event"] = np.where(events["active_zscore"] > 0, pos_label, neg_label)
+    return sliced, events, summary_df
 
 
 def get_postgres_status() -> str:
