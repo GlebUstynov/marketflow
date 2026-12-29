@@ -1,75 +1,145 @@
-# MarketFlow V1 — Data Contract
+# MarketFlow — Data Contract
 
-## 1. Overview
+## Core market data
 
-This document defines the standardized financial data structure shared between the backend, analytics engine and application components.
+Each record represents one asset on one trading date.
 
-## 2. Core Market Data Schema
+| Column | Type | Nullable |
+|---|---|---|
+| `date` | Date | No |
+| `symbol` | String | No |
+| `open` | Float | No |
+| `high` | Float | No |
+| `low` | Float | No |
+| `close` | Float | No |
+| `volume` | Integer | No |
 
-| Column | Data Type | Nullable | Description |
-| --- | --- | --- | --- |
-| date | Date | No | Trading date (YYYY-MM-DD) |
-| symbol | String | No | Financial asset ticker |
-| open | Float | No | Opening price |
-| high | Float | No | Highest price |
-| low | Float | No | Lowest price |
-| close | Float | No | Closing price |
-| volume | Integer | No | Trading volume |
+The combination of `symbol` and `date` uniquely identifies
+a market data record.
 
-## 3. Analytics Schema
+## Validation rules
 
-| Column | Data Type | Nullable | Description |
-| --- | --- | --- | --- |
-| daily_return | Float | Yes | Daily percentage return in decimal format |
-| cumulative_return | Float | No | Cumulative return in decimal format |
-| ma_20 | Float | Yes | 20-period moving average |
-| volatility_20 | Float | Yes | 20-period volatility |
-
-## 4. Data Quality Rules
-
-- Each record represents one asset for one trading date.
-- The combination of date and symbol must be unique.
-- Asset symbols must be standardized to uppercase.
-- Core market data must not contain missing values.
-- Price values must be positive.
+- Asset symbols are normalized to uppercase.
+- Core fields must not contain missing values.
+- Numeric values must be finite.
+- Prices must be greater than zero.
 - Trading volume must be non-negative.
 - High must be greater than or equal to open, close and low.
-- Low must be less than or equal to open, close and high.
-- Records must be sorted by symbol and date.
+- Low must be less than or equal to open and close.
+- Duplicate records are removed.
+- Records are sorted by symbol and date.
 
-## 5. Analytics Conventions
+Market data is retrieved with adjusted OHLC prices.
+Missing trading dates are not generated artificially.
 
-- Returns are represented as decimal values.
-- A return of 0.025 represents 2.5%.
-- Missing rolling indicators must remain null until sufficient historical observations are available.
-- Financial indicators must be calculated independently for each asset.
+## Financial indicators
 
-## 6. Market Data Conventions
+The analytics service extends the core market data with
+the following columns:
 
-- Data frequency: daily.
-- Price convention: adjusted OHLC prices.
-- Missing trading dates must not be artificially generated.
-- Trading volume is provided by the original data source.
+| Column | Description |
+|---|---|
+| `daily_return` | Daily percentage return |
+| `cumulative_return` | Compounded cumulative return |
+| `sma_20` | 20-period simple moving average |
+| `sma_50` | 50-period simple moving average |
+| `sma_200` | 200-period simple moving average |
+| `rolling_volatility` | Rolling standard deviation of daily returns |
+| `annualized_volatility` | Annualized rolling volatility |
+| `benchmark_return` | Daily benchmark return |
+| `excess_return` | Asset return minus benchmark return |
 
-## 7. Data Exchange
+Returns and volatility are stored as decimal values.
 
-- Raw data location: `data/raw/`
-- Processed data location: `data/processed/`
-- Initial exchange format: CSV.
-- CSV encoding: UTF-8.
-- CSV delimiter: comma.
-- CSV files must include column headers.
-- DataFrame indexes must not be exported as additional columns.
-- Analytics columns are introduced during the analytics stage.
+For example, `0.025` represents `2.5%`.
 
-## 8. Prototype Coverage
+Rolling indicators remain missing until sufficient
+historical observations are available.
 
-- AAPL
-- NVDA
-- SPY
+## Risk metrics
 
-## 9. Contract Version
+The risk summary contains one record per asset.
 
-Version: 1.0
+| Column | Description |
+|---|---|
+| `symbol` | Asset ticker |
+| `sharpe_ratio` | Annualized risk-adjusted return |
+| `max_drawdown` | Maximum historical peak-to-trough decline |
+| `historical_var` | Historical daily Value at Risk |
 
-Changes to this contract must be coordinated between backend and application developers.
+Default parameters:
+
+- Risk-free rate: 0.0
+- Trading days per year: 252
+- VaR confidence level: 95%
+
+## Anomaly detection
+
+Return and volume anomalies are calculated independently
+for each asset using rolling Z-scores.
+
+| Column | Description |
+|---|---|
+| `return_rolling_mean` | Historical rolling mean of returns |
+| `return_rolling_std` | Historical rolling standard deviation |
+| `return_zscore` | Return Z-score |
+| `is_return_anomaly` | Return anomaly flag |
+| `volume_rolling_mean` | Historical rolling mean of volume |
+| `volume_rolling_std` | Historical rolling standard deviation |
+| `volume_zscore` | Volume Z-score |
+| `is_volume_anomaly` | Volume anomaly flag |
+
+The default rolling window is 20 observations and the
+default absolute Z-score threshold is 3.0.
+
+Rolling statistics use previous observations to avoid
+including the current observation in its own reference window.
+
+## Analytics service output
+
+`build_analytics()` returns four DataFrames:
+
+| Key | Content |
+|---|---|
+| `market_data` | Enriched OHLCV data and indicators |
+| `risk_summary` | Risk metrics per asset |
+| `correlation_matrix` | Correlations between daily asset returns |
+| `anomaly_summary` | Anomaly counts and rates per asset |
+
+## Pipeline metadata
+
+`run_pipeline_with_metadata()` returns market data and
+a dictionary containing execution information.
+
+| Field | Description |
+|---|---|
+| `mode` | Online or offline |
+| `source` | Selected data source |
+| `requested_symbols` | Requested assets |
+| `received_symbols` | Available assets |
+| `missing_symbols` | Unavailable assets |
+| `records` | Number of returned records |
+| `period` | Requested historical period |
+| `interval` | Requested data frequency |
+| `quality_report` | Online data validation results |
+| `execution_time` | Pipeline runtime in seconds |
+
+The quality report is unavailable in offline mode.
+
+## Storage
+
+PostgreSQL stores core market data in the `market_data` table.
+
+CSV storage uses:
+
+`data/processed/market_data.csv`
+
+CSV files contain column headers without an additional
+DataFrame index.
+
+Financial indicators and risk metrics are calculated
+during the analytics stage.
+
+## Contract version
+
+Version 1.0
