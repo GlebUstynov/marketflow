@@ -30,3 +30,5 @@ Thumbs.db
 !data/raw/.gitkeep
 !data/processed/.gitkeep
 !logs/.gitkeep
+# Local review archives
+/marketflow*_review.zip
